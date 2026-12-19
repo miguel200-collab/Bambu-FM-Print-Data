@@ -31,6 +31,9 @@ log = logging.getLogger(__name__)
 # States that mean "a print is actively in progress"
 _ACTIVE_STATES = {"RUNNING", "PREPARE"}
 
+# States where Bambu mc_percent / mc_remaining_time apply to the current job
+_PROGRESS_STATES = _ACTIVE_STATES | {"PAUSE"}
+
 # States that mean "the print job has ended"
 _TERMINAL_STATES = {"FINISH", "FAILED"}
 
@@ -266,10 +269,6 @@ class PrinterMonitor:
 
         log.info("[%s] State transition: %s → %s", self._name, self._last_state, new_state)
         self._handle_state_transition(new_state)
-        if new_state in _TERMINAL_STATES or (
-            new_state == "IDLE" and self._last_state in _ACTIVE_STATES | {"PAUSE"}
-        ):
-            self._clear_mc_progress()
         self._last_state = new_state
 
     # ------------------------------------------------------------------
@@ -348,11 +347,6 @@ class PrinterMonitor:
     # Telemetry helpers
     # ------------------------------------------------------------------
 
-    def _clear_mc_progress(self) -> None:
-        with self._lock:
-            self._mc_percent = None
-            self._mc_remaining_minutes = None
-
     def _update_telemetry(self, print_data: dict) -> None:
         """
         Accumulate the latest telemetry values from an incoming message.
@@ -372,12 +366,18 @@ class PrinterMonitor:
             if "bed_temper" in print_data:
                 self._bed_temper = print_data["bed_temper"]
 
-            pct = self._parse_mc_percent(print_data.get("mc_percent"))
-            if pct is not None:
-                self._mc_percent = pct
-            remaining = self._parse_mc_remaining_minutes(print_data.get("mc_remaining_time"))
-            if remaining is not None:
-                self._mc_remaining_minutes = remaining
+            state_raw = print_data.get("gcode_state", self._gcode_state)
+            state = state_raw.upper() if isinstance(state_raw, str) else ""
+            if state in _PROGRESS_STATES:
+                pct = self._parse_mc_percent(print_data.get("mc_percent"))
+                if pct is not None:
+                    self._mc_percent = pct
+                remaining = self._parse_mc_remaining_minutes(print_data.get("mc_remaining_time"))
+                if remaining is not None:
+                    self._mc_remaining_minutes = remaining
+            else:
+                self._mc_percent = None
+                self._mc_remaining_minutes = None
 
             # Capture a non-zero print_error so a future team can see why a job failed.
             err = print_data.get("print_error")

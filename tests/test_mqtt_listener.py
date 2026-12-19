@@ -213,17 +213,80 @@ def test_filament_from_vt_tray_then_ams(mon):
     assert PrinterMonitor._extract_filament({"ams": "garbage"}) is None
 
 
-def test_mc_progress_cleared_on_job_end_and_not_carried_forward(mon):
-    feed(mon, gcode_state="IDLE")
-    feed(mon, gcode_state="RUNNING", mc_percent=50, mc_remaining_time=10)
-    assert mon.snapshot()["mc_percent"] == 50
+def _simulate_transition_only_mc_progress(steps):
+    """Old bug: store mc whenever present, clear only on selected transitions."""
+    mc = None
+    last = None
+    for state, fields in steps:
+        raw = fields.get("mc_percent")
+        if raw is not None:
+            try:
+                mc = int(float(raw))
+            except (TypeError, ValueError):
+                pass
+        if state != last:
+            if state in {"FINISH", "FAILED"} or (
+                state == "IDLE" and last in {"RUNNING", "PREPARE", "PAUSE"}
+            ):
+                mc = None
+            last = state
+    return mc
 
+
+def _finish_sequence_with_late_percent(mon):
+    feed(mon, gcode_state="IDLE")
+    feed(mon, gcode_state="RUNNING", mc_percent=50)
     feed(mon, gcode_state="FINISH")
+    feed(mon, gcode_state="FINISH", mc_percent=100)
+    feed(mon, gcode_state="IDLE", mc_percent=100)
+    feed(mon, gcode_state="RUNNING", subtask_name="next_part")
+
+
+def test_mutation_transition_only_clearing_leaves_stale_percent(mon):
+    steps = [
+        ("IDLE", {}),
+        ("RUNNING", {"mc_percent": 50}),
+        ("FINISH", {}),
+        ("FINISH", {"mc_percent": 100}),
+        ("IDLE", {"mc_percent": 100}),
+        ("RUNNING", {}),
+    ]
+    assert _simulate_transition_only_mc_progress(steps) == 100
+    _finish_sequence_with_late_percent(mon)
+    assert mon.snapshot()["mc_percent"] is None
+
+
+def test_repeated_finish_reports_do_not_restore_progress(mon):
+    _finish_sequence_with_late_percent(mon)
     assert mon.snapshot()["mc_percent"] is None
     assert mon.snapshot()["mc_remaining_minutes"] is None
 
-    feed(mon, gcode_state="RUNNING", subtask_name="next_part")
+
+def test_repeated_failed_reports_do_not_restore_progress(mon):
+    feed(mon, gcode_state="IDLE")
+    feed(mon, gcode_state="RUNNING", mc_percent=40)
+    feed(mon, gcode_state="FAILED")
+    feed(mon, gcode_state="FAILED", mc_percent=100)
+    feed(mon, gcode_state="IDLE", mc_percent=100)
+    feed(mon, gcode_state="RUNNING")
     assert mon.snapshot()["mc_percent"] is None
+
+
+def test_cancel_idle_with_percent_does_not_carry_into_next_job(mon):
+    feed(mon, gcode_state="IDLE")
+    feed(mon, gcode_state="RUNNING", mc_percent=50)
+    feed(mon, gcode_state="IDLE", mc_percent=50)
+    feed(mon, gcode_state="RUNNING")
+    assert mon.snapshot()["mc_percent"] is None
+
+
+def test_station_restart_baseline_finish_with_percent_has_no_progress(mon, tmp_db):
+    q: queue.Queue = queue.Queue()
+    fresh = PrinterMonitor(
+        hostname="10.0.0.9", serial="SER2", access_code="12345678", name="Studio B", event_queue=q
+    )
+    feed(fresh, gcode_state="FINISH", mc_percent=100)
+    assert fresh.snapshot()["mc_percent"] is None
 
 
 def test_snapshot_includes_mc_progress_from_mqtt(mon):
