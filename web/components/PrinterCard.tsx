@@ -1,3 +1,4 @@
+import { PrintProgress } from "@/components/PrintProgress";
 import { StatusBadge } from "@/components/StatusBadge";
 
 interface Props {
@@ -10,6 +11,8 @@ interface Props {
     nozzle_temper: number | null;
     bed_temper: number | null;
     filament_type: string | null;
+    mc_percent?: number | null;
+    mc_remaining_minutes?: number | null;
   };
   /** Static illustration for this printer's model (see lib/printerImages.ts). */
   imageSrc: string;
@@ -30,6 +33,12 @@ export function PrinterCard({ printer, imageSrc }: Props) {
       </div>
 
       <img className="printer-image" src={imageSrc} alt="" aria-hidden="true" />
+
+      <PrintProgress
+        state={printer.state}
+        mc_percent={printer.mc_percent}
+        mc_remaining_minutes={printer.mc_remaining_minutes}
+      />
 
       <div className="metrics">
         <div className="metric">

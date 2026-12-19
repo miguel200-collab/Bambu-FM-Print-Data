@@ -213,12 +213,31 @@ def test_filament_from_vt_tray_then_ams(mon):
     assert PrinterMonitor._extract_filament({"ams": "garbage"}) is None
 
 
+def test_snapshot_includes_mc_progress_from_mqtt(mon):
+    feed(mon, gcode_state="IDLE")
+    feed(mon, gcode_state="RUNNING", mc_percent=42, mc_remaining_time=73)
+    snap = mon.snapshot()
+    assert snap["mc_percent"] == 42
+    assert snap["mc_remaining_minutes"] == 73
+
+    feed(mon, mc_percent="99.2", mc_remaining_time="5")
+    snap = mon.snapshot()
+    assert snap["mc_percent"] == 99
+    assert snap["mc_remaining_minutes"] == 5
+
+    feed(mon, mc_percent="nope", mc_remaining_time=-3)
+    snap = mon.snapshot()
+    assert snap["mc_percent"] == 99
+    assert snap["mc_remaining_minutes"] == 0
+
+
 def test_snapshot_shape_and_ipcam_url(mon):
     feed(mon, gcode_state="IDLE", nozzle_temper=21.0, bed_temper=22.0)
     mon._on_message(None, None, Msg({"ipcam": {"ipcam_url": "http://10.0.0.9/stream.jpg"}}))
     snap = mon.snapshot()
     assert set(snap) == {"name", "serial", "ip", "connected", "state", "subtask_name", "gcode_file",
-                         "nozzle_temper", "bed_temper", "filament_type", "camera_url"}
+                         "nozzle_temper", "bed_temper", "filament_type", "camera_url",
+                         "mc_percent", "mc_remaining_minutes"}
     assert snap["state"] == "IDLE" and snap["nozzle_temper"] == 21.0 and snap["bed_temper"] == 22.0
     assert snap["camera_url"] == "http://10.0.0.9/stream.jpg" == mon.camera_url()
     assert snap["connected"] is False                          # never connected in the test
