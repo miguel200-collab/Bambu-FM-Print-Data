@@ -266,6 +266,10 @@ class PrinterMonitor:
 
         log.info("[%s] State transition: %s → %s", self._name, self._last_state, new_state)
         self._handle_state_transition(new_state)
+        if new_state in _TERMINAL_STATES or (
+            new_state == "IDLE" and self._last_state in _ACTIVE_STATES | {"PAUSE"}
+        ):
+            self._clear_mc_progress()
         self._last_state = new_state
 
     # ------------------------------------------------------------------
@@ -343,6 +347,11 @@ class PrinterMonitor:
     # ------------------------------------------------------------------
     # Telemetry helpers
     # ------------------------------------------------------------------
+
+    def _clear_mc_progress(self) -> None:
+        with self._lock:
+            self._mc_percent = None
+            self._mc_remaining_minutes = None
 
     def _update_telemetry(self, print_data: dict) -> None:
         """

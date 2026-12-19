@@ -213,6 +213,19 @@ def test_filament_from_vt_tray_then_ams(mon):
     assert PrinterMonitor._extract_filament({"ams": "garbage"}) is None
 
 
+def test_mc_progress_cleared_on_job_end_and_not_carried_forward(mon):
+    feed(mon, gcode_state="IDLE")
+    feed(mon, gcode_state="RUNNING", mc_percent=50, mc_remaining_time=10)
+    assert mon.snapshot()["mc_percent"] == 50
+
+    feed(mon, gcode_state="FINISH")
+    assert mon.snapshot()["mc_percent"] is None
+    assert mon.snapshot()["mc_remaining_minutes"] is None
+
+    feed(mon, gcode_state="RUNNING", subtask_name="next_part")
+    assert mon.snapshot()["mc_percent"] is None
+
+
 def test_snapshot_includes_mc_progress_from_mqtt(mon):
     feed(mon, gcode_state="IDLE")
     feed(mon, gcode_state="RUNNING", mc_percent=42, mc_remaining_time=73)

@@ -25,7 +25,8 @@ import json
 import logging
 import sqlite3
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional, cast
@@ -166,15 +167,23 @@ def get_current_era() -> int:
     return _current_era
 
 
-def _connect() -> sqlite3.Connection:
-    # timeout: how long sqlite waits on a locked DB before raising.
+@contextmanager
+def _connect() -> Iterator[sqlite3.Connection]:
+    """Open a connection, commit on success, and always close (unlike sqlite3's CM)."""
     conn = sqlite3.connect(DB_PATH, timeout=5.0)
     conn.row_factory = sqlite3.Row
-    # WAL lets multiple printer threads write concurrently without "database is
-    # locked" errors; busy_timeout is a second safety net at the engine level.
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA busy_timeout=5000;")
-    return conn
+    try:
+        # WAL lets multiple printer threads write concurrently without "database is
+        # locked" errors; busy_timeout is a second safety net at the engine level.
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=5000;")
+        yield conn
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def init_db() -> None:
