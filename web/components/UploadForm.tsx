@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { upload } from "@vercel/blob/client";
-import type { PrinterSnapshot } from "@/lib/station";
+import { usePrinterStatus } from "@/components/PrinterStatusProvider";
 import {
   buildPathname,
   EXPORT_HINT,
@@ -10,11 +10,8 @@ import {
   isAllowedFilename,
 } from "@/lib/blob";
 
-interface Props {
-  printers: PrinterSnapshot[];
-}
-
-export function UploadForm({ printers }: Props) {
+export function UploadForm() {
+  const { printers } = usePrinterStatus();
   const [name, setName] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [target, setTarget] = useState("any");

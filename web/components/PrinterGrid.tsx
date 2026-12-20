@@ -1,46 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
 import { PrinterCard } from "@/components/PrinterCard";
+import { usePrinterStatus } from "@/components/PrinterStatusProvider";
 import { printerImage } from "@/lib/printerImages";
-import type { PrinterSnapshot } from "@/lib/station";
 
-interface Props {
-  initialPrinters: PrinterSnapshot[];
-}
+export function PrinterGrid() {
+  const { status, printers } = usePrinterStatus();
 
-const POLL_MS = 20000;
-
-export function PrinterGrid({ initialPrinters }: Props) {
-  const [printers, setPrinters] = useState<PrinterSnapshot[]>(initialPrinters);
-
-  const refresh = useCallback(async () => {
-    try {
-      const res = await fetch("/api/printers", { cache: "no-store" });
-      if (!res.ok) return;
-      const data = (await res.json()) as PrinterSnapshot[];
-      setPrinters(data);
-    } catch {
-      /* leave last known state in place */
-    }
-  }, []);
-
-  // Status poll: every 20s + on focus/visibility.
-  useEffect(() => {
-    const id = window.setInterval(refresh, POLL_MS);
-    const onVisible = () => {
-      if (!document.hidden) refresh();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("focus", onVisible);
-    return () => {
-      window.clearInterval(id);
-      document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("focus", onVisible);
-    };
-  }, [refresh]);
-
-  const online = printers.length > 0;
+  const online = status === "online";
   const connectedCount = printers.filter((p) => p.connected).length;
 
   return (
@@ -51,11 +18,19 @@ export function PrinterGrid({ initialPrinters }: Props) {
           <span className="section-title">Printers</span>
         </div>
         <span className="section-meta">
-          {online ? `${connectedCount} live` : "offline"}
+          {status === "loading"
+            ? "loading"
+            : online
+              ? `${connectedCount} live`
+              : "offline"}
         </span>
       </div>
 
-      {online ? (
+      {status === "loading" ? (
+        <div className="center-note" aria-busy="true">
+          Loading live printer status from the MakerLAB station…
+        </div>
+      ) : online ? (
         <div className="grid">
           {printers.map((p) => (
             <PrinterCard

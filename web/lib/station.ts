@@ -25,10 +25,13 @@ export interface PrinterSnapshot {
   mc_remaining_minutes?: number | null;
 }
 
+export const STATION_FETCH_TIMEOUT_MS = 4000;
+
 export async function fetchPrinters(): Promise<PrinterSnapshot[]> {
   if (!STATION_API_URL) return [];
   const res = await fetch(`${STATION_API_URL}/api/printers`, {
     cache: "no-store",
+    signal: AbortSignal.timeout(STATION_FETCH_TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`station /api/printers failed: ${res.status}`);
   return (await res.json()) as PrinterSnapshot[];
