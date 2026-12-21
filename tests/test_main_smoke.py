@@ -59,6 +59,8 @@ def test_main_mock_runs_headless_and_exits_cleanly(tmp_path, sigint_at_start):
             proc.kill()
             pytest.fail("daemon did not stop on SIGINT:\n" + "".join(lines))
     reader.join(timeout=2)
+    if proc.stdout is not None:
+        proc.stdout.close()
     out = "".join(lines)
 
     assert proc.returncode == 0, out

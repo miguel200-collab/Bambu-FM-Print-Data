@@ -33,7 +33,11 @@ def test_backfill_processes_archive_in_order_and_is_idempotent(tmp_db, tmp_path)
 
     second = bf.backfill(inbox)
     assert second["processed"] == 0 and second["skipped"] == 2
-    families = sqlite3.connect(tmp_db).execute("SELECT upload_count FROM design_families").fetchall()
+    conn = sqlite3.connect(tmp_db)
+    try:
+        families = conn.execute("SELECT upload_count FROM design_families").fetchall()
+    finally:
+        conn.close()
     assert families == [(2,)]
 
 

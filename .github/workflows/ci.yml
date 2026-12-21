@@ -24,6 +24,8 @@ jobs:
         run: mypy
       - name: Pytest
         run: pytest
+      - name: Pytest again
+        run: pytest
 
   web:
     runs-on: ubuntu-latest
