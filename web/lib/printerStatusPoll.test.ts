@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PrinterStatusPoller } from "@/lib/printerStatusPoll";
 import type { PrinterSnapshot } from "@/lib/station";
-import { PRINTER_STATUS_POLL_MS } from "@/lib/printerStatusUtils";
 
 const SAMPLE: PrinterSnapshot[] = [
   {
@@ -42,12 +41,11 @@ describe("PrinterStatusPoller", () => {
     const intervalCallbacks: Array<() => void> = [];
     const poller = new PrinterStatusPoller(
       {
-        pollMs: PRINTER_STATUS_POLL_MS,
         fetchPrinters,
         getVisibility: () => visibility,
         onVisibilityChange: () => () => undefined,
         setInterval: (handler, ms) => {
-          expect(ms).toBe(PRINTER_STATUS_POLL_MS);
+          expect(ms).toBe(9000);
           intervalCallbacks.push(handler);
           return intervalCallbacks.length;
         },
@@ -64,7 +62,7 @@ describe("PrinterStatusPoller", () => {
     await vi.runOnlyPendingTimersAsync();
     expect(fetchPrinters).toHaveBeenCalledTimes(2);
 
-    vi.advanceTimersByTime(PRINTER_STATUS_POLL_MS);
+    vi.advanceTimersByTime(9000);
     intervalCallbacks[0]?.();
     await vi.runOnlyPendingTimersAsync();
     expect(fetchPrinters).toHaveBeenCalledTimes(3);
@@ -78,7 +76,6 @@ describe("PrinterStatusPoller", () => {
 
     const poller = new PrinterStatusPoller(
       {
-        pollMs: PRINTER_STATUS_POLL_MS,
         fetchPrinters,
         getVisibility: () => visibility,
         onVisibilityChange: (handler) => {
@@ -124,7 +121,6 @@ describe("PrinterStatusPoller", () => {
 
     const poller = new PrinterStatusPoller(
       {
-        pollMs: PRINTER_STATUS_POLL_MS,
         fetchPrinters,
         getVisibility: () => "visible",
         onVisibilityChange: () => () => undefined,
@@ -169,7 +165,6 @@ describe("PrinterStatusPoller", () => {
     const results: PrinterSnapshot[][] = [];
     const poller = new PrinterStatusPoller(
       {
-        pollMs: PRINTER_STATUS_POLL_MS,
         fetchPrinters,
         getVisibility: () => "visible",
         onVisibilityChange: () => () => undefined,
@@ -188,5 +183,93 @@ describe("PrinterStatusPoller", () => {
     first.resolve([{ ...SAMPLE[0], state: "LATE" }]);
     await vi.runOnlyPendingTimersAsync();
     expect(results).toHaveLength(0);
+  });
+
+  it("drops a pre-stop reply after the poller starts again", async () => {
+    const first = deferred<PrinterSnapshot[]>();
+    const second = deferred<PrinterSnapshot[]>();
+    const fetchPrinters = vi
+      .fn()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise);
+
+    const results: PrinterSnapshot[][] = [];
+    const poller = new PrinterStatusPoller(
+      {
+        fetchPrinters,
+        getVisibility: () => "visible",
+        onVisibilityChange: () => () => undefined,
+        setInterval: () => 1,
+        clearInterval: () => undefined,
+      },
+      {
+        onResult: (printers) => results.push(printers),
+        onError: () => undefined,
+      },
+    );
+
+    poller.start();
+    await Promise.resolve();
+    poller.stop();
+    poller.start();
+    await Promise.resolve();
+    expect(fetchPrinters).toHaveBeenCalledTimes(2);
+
+    first.resolve([{ ...SAMPLE[0], state: "LATE" }]);
+    await vi.runOnlyPendingTimersAsync();
+    expect(results).toHaveLength(0);
+
+    second.resolve([{ ...SAMPLE[0], state: "FRESH" }]);
+    await vi.runOnlyPendingTimersAsync();
+    expect(results).toHaveLength(1);
+    expect(results[0][0]?.state).toBe("FRESH");
+  });
+
+  it("clears the interval and visibility listener on stop", async () => {
+    const fetchPrinters = vi.fn(async () => SAMPLE);
+    let visibility: DocumentVisibilityState = "visible";
+    const visibilityHandler: { run: (() => void) | null } = { run: null };
+    const clearInterval = vi.fn();
+    const removeVisibility = vi.fn(() => {
+      visibilityHandler.run = null;
+    });
+    const intervalCallbacks: Array<() => void> = [];
+
+    const poller = new PrinterStatusPoller(
+      {
+        fetchPrinters,
+        getVisibility: () => visibility,
+        onVisibilityChange: (handler) => {
+          visibilityHandler.run = handler;
+          return removeVisibility;
+        },
+        setInterval: (handler, ms) => {
+          expect(ms).toBe(9000);
+          intervalCallbacks.push(handler);
+          return 7;
+        },
+        clearInterval,
+      },
+      { onResult: () => undefined, onError: () => undefined },
+    );
+
+    poller.start();
+    await vi.runOnlyPendingTimersAsync();
+    expect(fetchPrinters).toHaveBeenCalledTimes(1);
+
+    poller.stop();
+    expect(clearInterval).toHaveBeenCalledWith(7);
+    expect(removeVisibility).toHaveBeenCalledTimes(1);
+
+    intervalCallbacks[0]?.();
+    await vi.runOnlyPendingTimersAsync();
+    expect(fetchPrinters).toHaveBeenCalledTimes(1);
+
+    visibility = "hidden";
+    visibilityHandler.run?.();
+    visibility = "visible";
+    visibilityHandler.run?.();
+    await vi.runOnlyPendingTimersAsync();
+    expect(fetchPrinters).toHaveBeenCalledTimes(1);
   });
 });

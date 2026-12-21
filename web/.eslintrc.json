@@ -1,4 +1,18 @@
 {
   "root": true,
-  "extends": "next/core-web-vitals"
+  "extends": "next/core-web-vitals",
+  "overrides": [
+    {
+      "files": ["**/*.test.ts", "**/*.test.tsx"],
+      "rules": {
+        "no-restricted-syntax": [
+          "error",
+          {
+            "selector": "Identifier[name=/_(POLL|TIMEOUT)_MS$/]",
+            "message": "Assert timing with a literal millisecond value. Importing *_POLL_MS or *_TIMEOUT_MS lets a changed constant keep the test green."
+          }
+        ]
+      }
+    }
+  ]
 }
