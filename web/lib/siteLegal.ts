@@ -45,6 +45,7 @@ export const DEFAULT_SITE_LEGAL: SiteLegalConfig = {
   topbarBrandSuffix: "CORNELL TECH",
   footerPrimary: "Cornell Tech MakerLAB",
   footerSecondary: "Bambu Farm Dashboard",
+  contactEmail: "",
   institutionPrivacyUrl: "https://privacy.cornell.edu/",
   accessibilityUrl: "https://accessibility.cornell.edu/",
   showUploadResearchNotice: true,

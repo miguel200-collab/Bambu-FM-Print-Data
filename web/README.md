@@ -90,7 +90,8 @@ section in `../README.md`).
 
 ## Privacy, terms, and site legal text
 
-`/privacy` and `/terms` are generic templates. Org-specific names, contact email,
+`/privacy` and `/terms` are generic templates. Org-specific names and optional
+`SITE_CONTACT_EMAIL` (no default address in code; empty shows in-person Questions text),
 institution privacy URL, accessibility URL, the upload research notice toggle,
 last-updated date, and student ID label all come from **`lib/siteLegal.ts`**.
 
