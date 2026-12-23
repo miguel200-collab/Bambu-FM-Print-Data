@@ -24,7 +24,7 @@ describe("/api/upload — onBeforeGenerateToken", () => {
     const { cfg } = await res.json();
     expect(cfg.maximumSizeInBytes).toBe(250 * 1024 * 1024);
     expect(cfg.allowOverwrite).toBe(false);
-    expect(cfg.addRandomSuffix).toBe(false);
+    expect(cfg.addRandomSuffix).toBe(true);
   });
 
   it.each([

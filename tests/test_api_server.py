@@ -85,10 +85,14 @@ def test_camera_404_502_200(monkeypatch):
 
 # --------------------------------------------------------------------------- blob webhook
 
+BLOB = "https://store.public.blob.vercel-storage.com/a"
+BLOB_DL = "https://store.public.blob.vercel-storage.com/a?download=1"
+
+
 def test_blob_webhook_requires_key_and_enqueues():
     watcher = FakeWatcher()
     c = make_client(watcher=watcher)
-    body = {"pathname": "incoming/a__any__f.gcode.3mf", "url": "https://x/y", "downloadUrl": "https://x/z"}
+    body = {"pathname": "incoming/a__any__f.gcode.3mf", "url": BLOB, "downloadUrl": BLOB_DL}
 
     assert c.post("/api/blob-webhook", json=body).status_code == 401
     assert c.post("/api/blob-webhook", json=body, headers={"x-station-key": "wrong"}).status_code == 401
@@ -96,7 +100,7 @@ def test_blob_webhook_requires_key_and_enqueues():
 
     r = c.post("/api/blob-webhook", json=body, headers=KEY)
     assert r.status_code == 200
-    assert watcher.blobs == [{"pathname": body["pathname"], "url": "https://x/y", "downloadUrl": "https://x/z"}]
+    assert watcher.blobs == [{"pathname": body["pathname"], "url": BLOB, "downloadUrl": BLOB_DL}]
 
 
 def test_blob_webhook_rejects_malformed_body():
@@ -115,13 +119,28 @@ def test_blob_webhook_rejects_malformed_body():
 
 def test_blob_webhook_503_without_watcher():
     c = make_client(watcher=None)
-    r = c.post("/api/blob-webhook", json={"pathname": "p", "url": "u"}, headers=KEY)
+    r = c.post("/api/blob-webhook", json={"pathname": "p", "url": BLOB}, headers=KEY)
     assert r.status_code == 503
+
+
+def test_blob_webhook_503_without_configured_secret():
+    c = make_client(watcher=FakeWatcher(), secret=None)
+    body = {"pathname": "incoming/a__any__f.gcode.3mf", "url": BLOB}
+    assert c.post("/api/blob-webhook", json=body).status_code == 503
+    assert c.post("/api/blob-webhook", json=body, headers=KEY).status_code == 503
+
+
+def test_blob_webhook_rejects_non_vercel_urls():
+    watcher = FakeWatcher()
+    c = make_client(watcher=watcher)
+    bad = {"pathname": "incoming/a__any__f.gcode.3mf", "url": "https://evil.com/x"}
+    assert c.post("/api/blob-webhook", json=bad, headers=KEY).status_code == 422
+    assert watcher.blobs == []
 
 
 def test_non_ascii_key_is_401_not_500():
     c = make_client(watcher=FakeWatcher())
-    r = c.post("/api/blob-webhook", json={"pathname": "p", "url": "u"},
+    r = c.post("/api/blob-webhook", json={"pathname": "p", "url": BLOB},
                headers={"x-station-key": "caf\u00e9".encode("utf-8")})
     assert r.status_code == 401
 

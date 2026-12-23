@@ -137,9 +137,17 @@ _COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
         "attempt_index": "INTEGER",
         "config_diff": "TEXT",
         "blob_deleted": "INTEGER",
+        "archive_path": "TEXT",
+        "blob_url": "TEXT",
+        "archive_file_size": "INTEGER",
     },
     "file_features": dict(CURATED_COLUMNS),
 }
+
+_INDEX_MIGRATIONS: tuple[str, ...] = (
+    "CREATE INDEX IF NOT EXISTS idx_uploads_done_undeleted "
+    "ON uploads(upload_status, blob_deleted)",
+)
 
 # One-off backfills, run ONLY at the moment the column is first added, so they
 # can never overwrite data written later.
@@ -202,6 +210,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
             if backfill:
                 conn.execute(backfill)
                 log.info("Migrated database: backfilled %s.%s", table, col)
+    for ddl in _INDEX_MIGRATIONS:
+        conn.execute(ddl)
 
 
 def create_job(
@@ -317,6 +327,7 @@ def create_upload(
     received_at: str,
     upload_status: str = "pending",
     era: Optional[int] = None,
+    blob_url: Optional[str] = None,
 ) -> None:
     """Insert a row for a file the station just pulled from Vercel Blob.
 
@@ -325,14 +336,14 @@ def create_upload(
     sql = """
         INSERT OR IGNORE INTO uploads
             (upload_id, blob_key, student_name, original_filename,
-             renamed_filename, target_printer, upload_status, received_at, era)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             renamed_filename, target_printer, upload_status, received_at, era, blob_url)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """
     with _connect() as conn:
         conn.execute(sql, (
             upload_id, blob_key, student_name, original_filename,
             renamed_filename, target_printer, upload_status, received_at,
-            _current_era if era is None else era,
+            _current_era if era is None else era, blob_url,
         ))
     log.info("Upload recorded: %s  blob=%s  file=%s", upload_id, blob_key, renamed_filename)
 
@@ -374,6 +385,47 @@ def set_blob_deleted(upload_id: str, deleted: bool) -> None:
             "UPDATE uploads SET blob_deleted = ? WHERE upload_id = ?",
             (1 if deleted else 0, upload_id),
         )
+
+
+def set_upload_archive(
+    upload_id: str,
+    archive_path: str,
+    file_sha256: str,
+    archive_file_size: int,
+    *,
+    renamed_filename: Optional[str] = None,
+) -> None:
+    """Record inbox path, hash, and size before blob delete (fail-closed retry guards)."""
+    if renamed_filename is not None:
+        sql = """
+            UPDATE uploads
+            SET archive_path = ?, file_sha256 = ?, archive_file_size = ?, renamed_filename = ?
+            WHERE upload_id = ?
+        """
+        args: tuple = (archive_path, file_sha256, archive_file_size, renamed_filename, upload_id)
+    else:
+        sql = """
+            UPDATE uploads
+            SET archive_path = ?, file_sha256 = ?, archive_file_size = ?
+            WHERE upload_id = ?
+        """
+        args = (archive_path, file_sha256, archive_file_size, upload_id)
+    with _connect() as conn:
+        conn.execute(sql, args)
+
+
+def list_uploads_needing_blob_delete() -> list[sqlite3.Row]:
+    """Done uploads whose Vercel blob may still exist (for retry passes)."""
+    sql = """
+        SELECT upload_id, blob_key, blob_url, archive_path, file_sha256, archive_file_size,
+               renamed_filename, student_name
+        FROM uploads
+        WHERE upload_status = 'done'
+          AND (blob_deleted IS NULL OR blob_deleted = 0)
+        ORDER BY uploaded_at ASC
+    """
+    with _connect() as conn:
+        return conn.execute(sql).fetchall()
 
 
 def list_recent_uploads(limit: int = 50) -> list[sqlite3.Row]:
