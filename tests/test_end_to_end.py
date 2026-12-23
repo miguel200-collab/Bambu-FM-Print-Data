@@ -178,7 +178,7 @@ def test_iterating_on_a_design_builds_a_family_and_each_print_is_matched(system)
         diff = json.loads(conn.execute("SELECT config_diff FROM uploads WHERE attempt_index = 2").fetchone()[0])
         assert diff == {"sparse_infill_density": ["15%", "40%"], "wall_loops": ["2", "4"]}
         mine = system.client.get("/api/my-prints?netid=ab123", headers=KEY).json()["prints"]
-        assert sorted(p["filename"] for p in mine) == ["ab123_bracket_v1.gcode.3mf", "ab123_bracket_v2.gcode.3mf"]
+        assert sorted(p["filename"] for p in mine) == ["bracket_v1", "bracket_v2"]
         assert {p["match_confidence"] for p in mine} == {"exact"}
         # joined view an analyst would build: job outcome <- upload <- family attempt
         states = {j[0]: j[1] for j in conn.execute("SELECT subtask_name, final_state FROM print_jobs")}

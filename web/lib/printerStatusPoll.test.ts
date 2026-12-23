@@ -183,14 +183,14 @@ describe("PrinterStatusPoller", () => {
   });
 
   it("drops a pre-stop reply after the poller starts again", async () => {
-    const first = deferred<PrinterSnapshot[]>();
-    const second = deferred<PrinterSnapshot[]>();
+    const first = deferred<PublicPrinterSnapshot[]>();
+    const second = deferred<PublicPrinterSnapshot[]>();
     const fetchPrinters = vi
       .fn()
       .mockImplementationOnce(() => first.promise)
       .mockImplementationOnce(() => second.promise);
 
-    const results: PrinterSnapshot[][] = [];
+    const results: PublicPrinterSnapshot[][] = [];
     const poller = new PrinterStatusPoller(
       {
         fetchPrinters,

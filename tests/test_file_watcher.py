@@ -772,8 +772,12 @@ def test_retry_missing_sha_or_size_skips_delete(harness):
     harness.payload = good_3mf_bytes(harness.tmp_path)
     harness.watcher._process_blob(b)
     upload_id = upload_row()["upload_id"]
-    with sqlite3.connect(db.DB_PATH) as conn:
+    conn = sqlite3.connect(db.DB_PATH)
+    try:
         conn.execute("UPDATE uploads SET file_sha256 = NULL WHERE upload_id = ?", (upload_id,))
+        conn.commit()
+    finally:
+        conn.close()
     deletes = []
     harness.watcher._delete_blob = lambda blob: deletes.append(blob) or True
     harness.watcher._retry_pending_deletes([b], list_complete=True)
@@ -833,13 +837,16 @@ def test_delete_rejects_disallowed_url_without_http(plain, mock_http):
 
 
 def _upload_archive_path(upload_id: str) -> str:
-    with sqlite3.connect(db.DB_PATH) as conn:
+    conn = sqlite3.connect(db.DB_PATH)
+    try:
         conn.row_factory = sqlite3.Row
         row = conn.execute(
             "SELECT archive_path FROM uploads WHERE upload_id = ?", (upload_id,),
         ).fetchone()
         assert row is not None
         return row["archive_path"]
+    finally:
+        conn.close()
 
 
 def test_retry_skips_when_archive_file_missing(harness):
@@ -860,8 +867,12 @@ def test_retry_skips_on_sha_mismatch(harness):
     harness.payload = good_3mf_bytes(harness.tmp_path)
     harness.watcher._process_blob(b)
     upload_id = upload_row()["upload_id"]
-    with sqlite3.connect(db.DB_PATH) as conn:
+    conn = sqlite3.connect(db.DB_PATH)
+    try:
         conn.execute("UPDATE uploads SET file_sha256 = ? WHERE upload_id = ?", ("0" * 64, upload_id))
+        conn.commit()
+    finally:
+        conn.close()
     harness.watcher._delete_blob = lambda blob: pytest.fail("must not delete")
     harness.watcher._retry_pending_deletes([b], list_complete=True)
     assert upload_row()["blob_deleted"] == 0
