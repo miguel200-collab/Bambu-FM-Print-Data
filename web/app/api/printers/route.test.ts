@@ -11,9 +11,11 @@ beforeEach(async () => {
   vi.resetModules();
   GET = (await import("./route")).GET;
 });
+
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  vi.resetModules();
 });
 
 describe("GET /api/printers", () => {
@@ -45,5 +47,20 @@ describe("GET /api/printers", () => {
     }
     expect(body[0].subtask_name).toBe("widget");
     expect(JSON.stringify(body)).not.toMatch(/ab1234_/);
+  });
+
+  it("returns [] when the station fetch hangs past the 4 s timeout", async () => {
+    fetchMock.mockImplementation(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("The operation was aborted.", "AbortError"));
+          });
+        }),
+    );
+
+    const res = await GET();
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual([]);
   });
 });

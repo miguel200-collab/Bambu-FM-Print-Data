@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { upload } from "@vercel/blob/client";
-import type { PublicPrinterSnapshot } from "@/lib/publicPrinters";
+import { usePrinterStatus } from "@/components/PrinterStatusProvider";
 import {
   buildPathname,
   EXPORT_HINT,
@@ -19,13 +19,13 @@ export type UploadLegalNotice = {
 };
 
 interface Props {
-  printers: PublicPrinterSnapshot[];
   uploadLegal?: UploadLegalNotice;
 }
 
 const DEFAULT_STUDENT_ID_LABEL = "NetID";
 
-export function UploadForm({ printers, uploadLegal }: Props) {
+export function UploadForm({ uploadLegal }: Props) {
+  const { printers } = usePrinterStatus();
   const studentIdLabel = uploadLegal?.studentIdLabel ?? DEFAULT_STUDENT_ID_LABEL;
   const [name, setName] = useState("");
   const [file, setFile] = useState<File | null>(null);
@@ -54,8 +54,6 @@ export function UploadForm({ printers, uploadLegal }: Props) {
       });
       return;
     }
-    // A real .gcode.3mf is a ZIP package. Catches a file that was merely
-    // renamed to end in .gcode.3mf before it wastes an upload.
     const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
     if (!hasZipSignature(head)) {
       setStatus({

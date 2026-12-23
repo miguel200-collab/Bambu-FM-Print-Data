@@ -8,6 +8,7 @@ import { MyPrintsPageView } from "@/components/MyPrintsPageView";
 import { MyPrintsRequestPageView } from "@/components/MyPrintsRequestPageView";
 import { PrivacyPageView } from "@/components/PrivacyPageView";
 import { TermsPageView } from "@/components/TermsPageView";
+import { PrinterStatusProvider } from "@/components/PrinterStatusProvider";
 import { UploadForm } from "@/components/UploadForm";
 import { SiteFooter } from "@/components/SiteFooter";
 import {
@@ -106,15 +107,18 @@ describe("site copy with a non-Cornell config", () => {
       renderToStaticMarkup(createElement(TermsPageView, { config })),
       renderToStaticMarkup(createElement(HomePageCopy, { config })),
       renderToStaticMarkup(
-        createElement(UploadForm, {
-          printers: [],
-          uploadLegal: {
-            showUploadResearchNotice: config.showUploadResearchNotice,
-            labShortName: config.labShortName,
-            studentIdLabel: config.studentIdLabel,
-            studentIdFieldHint: config.studentIdFieldHint,
-          },
-        }),
+        createElement(
+          PrinterStatusProvider,
+          null,
+          createElement(UploadForm, {
+            uploadLegal: {
+              showUploadResearchNotice: config.showUploadResearchNotice,
+              labShortName: config.labShortName,
+              studentIdLabel: config.studentIdLabel,
+              studentIdFieldHint: config.studentIdFieldHint,
+            },
+          }),
+        ),
       ),
       renderToStaticMarkup(createElement(SiteFooter, { config })),
       renderToStaticMarkup(createElement(NotFound)),
