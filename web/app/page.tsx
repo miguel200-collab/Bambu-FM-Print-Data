@@ -1,35 +1,27 @@
-import { ThemeToggle } from "@/components/ThemeToggle";
 import { HomePageContent } from "@/components/HomePageContent";
 import { PrinterStatusProvider } from "@/components/PrinterStatusProvider";
+import { SiteTopbar } from "@/components/SiteTopbar";
+import { getSiteLegalConfig } from "@/lib/siteLegal";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 export default function Page() {
+  const legal = getSiteLegalConfig();
+
   return (
     <>
-      <header className="topbar">
-        <div className="topbar-inner">
-          <div className="brand">
-            <span className="brand-mark" />
-            MAKERLAB <span className="brand-dim">{"// CORNELL TECH"}</span>
-          </div>
-          <nav className="nav">
-            <a href="#printers" className="active">Printers</a>
-            <a href="#submit">Submit</a>
-            <a href="/label">Label</a>
-            <a href="/my-prints/request">My prints</a>
-            <a href="#about">About</a>
-          </nav>
-          <div className="topbar-right">
-            <ThemeToggle />
-          </div>
-        </div>
-      </header>
+      <SiteTopbar
+        config={legal}
+        active="printers"
+        printersHref="#printers"
+        submitHref="#submit"
+        showAbout
+      />
 
       <main className="page">
         <PrinterStatusProvider>
-          <HomePageContent />
+          <HomePageContent legal={legal} />
         </PrinterStatusProvider>
       </main>
 

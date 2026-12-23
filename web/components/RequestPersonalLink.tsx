@@ -3,11 +3,18 @@
 import { useState } from "react";
 import { REQUEST_LINK_NEUTRAL_MESSAGE } from "@/lib/personalPrintMessages";
 
-export function RequestPersonalLink() {
+type Props = {
+  studentIdLabel: string;
+  emailDomain: string;
+};
+
+export function RequestPersonalLink({ studentIdLabel, emailDomain }: Props) {
   const [netid, setNetid] = useState("");
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+
+  const sampleLocal = netid.trim() || `your-${studentIdLabel.toLowerCase().replace(/\s+/g, "-")}`;
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -37,7 +44,7 @@ export function RequestPersonalLink() {
     <div>
       <form className="form" onSubmit={onSubmit}>
         <div className="field">
-          <label htmlFor="personal-netid">Cornell NetID</label>
+          <label htmlFor="personal-netid">{studentIdLabel}</label>
           <input
             id="personal-netid"
             type="text"
@@ -47,8 +54,12 @@ export function RequestPersonalLink() {
             autoComplete="username"
           />
           <span className="hint">
-            We email a private link to <span className="mono">{netid.trim() || "your-netid"}@cornell.edu</span>.
-            Typing a NetID here never shows print history — only the emailed link does.
+            We email a private link to{" "}
+            <span className="mono">
+              {sampleLocal}@{emailDomain}
+            </span>
+            . Typing a {studentIdLabel} here never shows print history — only the emailed link
+            does.
           </span>
         </div>
         <button className="btn" type="submit" disabled={loading || !netid.trim()}>

@@ -11,7 +11,6 @@ import { UploadForm } from "@/components/UploadForm";
 import { PrinterStatusProvider } from "@/components/PrinterStatusProvider";
 import { PRINTER_STATUS_POLL_MS } from "@/lib/printerStatusUtils";
 import type { PublicPrinterSnapshot } from "@/lib/publicPrinters";
-
 const SAMPLE: PublicPrinterSnapshot[] = [
   {
     id: "the_allee",
@@ -33,7 +32,7 @@ function HomeShell() {
     null,
     createElement(ConnectionPill),
     createElement(PrinterGrid),
-    createElement(UploadForm),
+    createElement(UploadForm, { uploadLegal: undefined }),
   );
 }
 
