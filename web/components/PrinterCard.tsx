@@ -1,19 +1,9 @@
 import { PrintProgress } from "@/components/PrintProgress";
 import { StatusBadge } from "@/components/StatusBadge";
+import type { PublicPrinterSnapshot } from "@/lib/publicPrinters";
 
 interface Props {
-  printer: {
-    name: string;
-    serial: string;
-    connected: boolean;
-    state: string | null;
-    subtask_name: string | null;
-    nozzle_temper: number | null;
-    bed_temper: number | null;
-    filament_type: string | null;
-    mc_percent?: number | null;
-    mc_remaining_minutes?: number | null;
-  };
+  printer: PublicPrinterSnapshot;
   /** Static illustration for this printer's model (see lib/printerImages.ts). */
   imageSrc: string;
 }

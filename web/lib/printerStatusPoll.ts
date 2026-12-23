@@ -1,9 +1,9 @@
-import type { PrinterSnapshot } from "@/lib/station";
+import type { PublicPrinterSnapshot } from "@/lib/publicPrinters";
 import { PRINTER_STATUS_POLL_MS } from "@/lib/printerStatusUtils";
 
 export interface PrinterStatusPollDeps {
   pollMs?: number;
-  fetchPrinters: () => Promise<PrinterSnapshot[]>;
+  fetchPrinters: () => Promise<PublicPrinterSnapshot[]>;
   getVisibility: () => DocumentVisibilityState;
   onVisibilityChange: (handler: () => void) => () => void;
   setInterval: (handler: () => void, ms: number) => number;
@@ -11,7 +11,7 @@ export interface PrinterStatusPollDeps {
 }
 
 export interface PrinterStatusPollCallbacks {
-  onResult: (printers: PrinterSnapshot[]) => void;
+  onResult: (printers: PublicPrinterSnapshot[]) => void;
   onError: () => void;
 }
 

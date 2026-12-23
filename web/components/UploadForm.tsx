@@ -9,6 +9,7 @@ import {
   hasZipSignature,
   isAllowedFilename,
 } from "@/lib/blob";
+import { saveUploadLabelToken } from "@/lib/labelTokenStorage";
 
 export function UploadForm() {
   const { printers } = usePrinterStatus();
@@ -39,8 +40,6 @@ export function UploadForm() {
       });
       return;
     }
-    // A real .gcode.3mf is a ZIP package. Catches a file that was merely
-    // renamed to end in .gcode.3mf before it wastes an upload.
     const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
     if (!hasZipSignature(head)) {
       setStatus({
@@ -53,12 +52,19 @@ export function UploadForm() {
     setProgress(0);
     setStatus({ kind: null, msg: "" });
     try {
-      const pathname = buildPathname(name.trim(), target, file.name);
+      const trimmedName = name.trim();
+      const pathname = buildPathname(trimmedName, target, file.name);
+      const mintRes = await fetch("/api/upload/label-token", { method: "POST" });
+      const mintBody = (await mintRes.json()) as { label_token?: string };
+      if (!mintRes.ok || !mintBody.label_token) {
+        throw new Error("Could not start upload. Please try again.");
+      }
+      saveUploadLabelToken(trimmedName, file.name, mintBody.label_token);
       const blob = await upload(pathname, file, {
         access: "private",
         handleUploadUrl: "/api/upload",
         multipart: true,
-        clientPayload: JSON.stringify({ studentName: name.trim(), targetPrinter: target }),
+        clientPayload: JSON.stringify({ label_token: mintBody.label_token }),
         onUploadProgress: (evt) => setProgress(Math.round(evt.percentage)),
       });
       setStatus({
@@ -98,7 +104,7 @@ export function UploadForm() {
             const state = (p.state || (p.connected ? "IDLE" : "OFFLINE")).toUpperCase();
             const label = p.connected ? `${p.name} — ${state}` : `${p.name} — OFFLINE`;
             return (
-              <option key={p.serial} value={p.serial}>
+              <option key={p.id} value={p.id}>
                 {label}
               </option>
             );

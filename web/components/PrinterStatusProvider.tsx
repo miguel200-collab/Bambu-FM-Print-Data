@@ -9,7 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { PrinterSnapshot } from "@/lib/station";
+import type { PublicPrinterSnapshot } from "@/lib/publicPrinters";
 import { PrinterStatusPoller } from "@/lib/printerStatusPoll";
 import {
   fleetStatusFromPrinters,
@@ -19,22 +19,22 @@ import {
 
 export interface PrinterStatusValue {
   status: PrinterFleetStatus;
-  printers: PrinterSnapshot[];
+  printers: PublicPrinterSnapshot[];
 }
 
 const PrinterStatusContext = createContext<PrinterStatusValue | null>(null);
 
-async function fetchPrintersFromApi(): Promise<PrinterSnapshot[]> {
+async function fetchPrintersFromApi(): Promise<PublicPrinterSnapshot[]> {
   const res = await fetch("/api/printers", { cache: "no-store" });
   if (!res.ok) throw new Error(`GET /api/printers failed: ${res.status}`);
-  return (await res.json()) as PrinterSnapshot[];
+  return (await res.json()) as PublicPrinterSnapshot[];
 }
 
 export function PrinterStatusProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<PrinterFleetStatus>("loading");
-  const [printers, setPrinters] = useState<PrinterSnapshot[]>([]);
+  const [printers, setPrinters] = useState<PublicPrinterSnapshot[]>([]);
 
-  const applyPrinters = useCallback((next: PrinterSnapshot[]) => {
+  const applyPrinters = useCallback((next: PublicPrinterSnapshot[]) => {
     setPrinters((prev) => stabilizePrinterSnapshots(prev, next));
     setStatus(fleetStatusFromPrinters(next));
   }, []);

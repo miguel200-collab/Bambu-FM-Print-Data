@@ -34,7 +34,7 @@ export function PrinterGrid() {
         <div className="grid">
           {printers.map((p) => (
             <PrinterCard
-              key={p.serial}
+              key={p.id}
               printer={p}
               imageSrc={printerImage(p.model ?? p.name)}
             />
