@@ -35,6 +35,18 @@ describe("GET /api/my-prints", () => {
     expect(init.headers["x-station-key"]).toBe("shh");
   });
 
+  it("strips label_token from prints even if the station sent it", async () => {
+    fetchMock.mockResolvedValue(
+      Response.json({
+        netid: "ab123",
+        window_days: 14,
+        prints: [{ job_id: "j", label_token: "secret-token-should-not-leak", printer_name: "p" }],
+      }),
+    );
+    const body = await (await get("?netid=ab123")).json();
+    expect(body.prints[0]).not.toHaveProperty("label_token");
+  });
+
   it("the station key is never part of the response sent to the browser", async () => {
     fetchMock.mockResolvedValue(Response.json({ netid: "ab123", window_days: 14, prints: [] }));
     const text = await (await get("?netid=ab123")).text();

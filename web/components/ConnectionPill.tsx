@@ -1,22 +1,22 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import type { PrinterSnapshot } from "@/lib/station";
+import type { PublicPrinterSnapshot } from "@/lib/publicPrinters";
 
 interface Props {
-  initialPrinters: PrinterSnapshot[];
+  initialPrinters: PublicPrinterSnapshot[];
 }
 
 const POLL_MS = 20000;
 
 export function ConnectionPill({ initialPrinters }: Props) {
-  const [printers, setPrinters] = useState<PrinterSnapshot[]>(initialPrinters);
+  const [printers, setPrinters] = useState<PublicPrinterSnapshot[]>(initialPrinters);
 
   const refresh = useCallback(async () => {
     try {
       const res = await fetch("/api/printers", { cache: "no-store" });
       if (!res.ok) return;
-      setPrinters((await res.json()) as PrinterSnapshot[]);
+      setPrinters((await res.json()) as PublicPrinterSnapshot[]);
     } catch {
       /* keep last known */
     }

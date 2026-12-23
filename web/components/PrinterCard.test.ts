@@ -4,19 +4,19 @@ import { describe, expect, it } from "vitest";
 
 import { PrinterCard } from "./PrinterCard";
 
-const SERIAL = "01S00C123456789";
+const NETID = "ab1234";
 
 describe("PrinterCard", () => {
-  it("does not render the printer serial", () => {
+  it("does not render a student NetID prefix on the current file name", () => {
     const html = renderToStaticMarkup(
       createElement(PrinterCard, {
         imageSrc: "/printers/x1c.svg",
         printer: {
+          id: "the_allee",
           name: "The Allee",
-          serial: SERIAL,
           connected: true,
           state: "IDLE",
-          subtask_name: "bracket.gcode.3mf",
+          subtask_name: "bracket",
           nozzle_temper: 218,
           bed_temper: 60,
           filament_type: "PLA",
@@ -25,6 +25,8 @@ describe("PrinterCard", () => {
     );
 
     expect(html).toContain("The Allee");
-    expect(html).not.toContain(SERIAL);
+    expect(html).toContain("bracket");
+    expect(html).not.toContain(NETID);
+    expect(html).not.toContain(`${NETID}_`);
   });
 });

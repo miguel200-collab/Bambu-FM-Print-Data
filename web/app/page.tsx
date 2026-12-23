@@ -2,14 +2,15 @@ import { UploadForm } from "@/components/UploadForm";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { PrinterGrid } from "@/components/PrinterGrid";
 import { ConnectionPill } from "@/components/ConnectionPill";
-import { fetchPrinters, type PrinterSnapshot } from "@/lib/station";
+import { toPublicPrinters, type PublicPrinterSnapshot } from "@/lib/publicPrinters";
+import { fetchPrinters } from "@/lib/station";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
-async function loadPrinters(): Promise<PrinterSnapshot[]> {
+async function loadPrinters(): Promise<PublicPrinterSnapshot[]> {
   try {
-    return await fetchPrinters();
+    return toPublicPrinters(await fetchPrinters());
   } catch {
     return [];
   }

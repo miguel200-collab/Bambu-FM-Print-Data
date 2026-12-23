@@ -42,7 +42,9 @@ import database as db
 from mqtt_listener import PrinterMonitor
 from station.blob_urls import validate_blob_https_url
 from station.camera import fetch_snapshot
-from station.matching import normalize_netid, parse_ts
+from station.label_tokens import is_upload_label_token
+from station.matching import normalize_netid, parse_ts, public_job_display_name
+from station.public_api import public_printer_snapshot
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +61,8 @@ class BlobWebhookPayload(BaseModel):
     # Signed URL for a private store (the canonical `url` is not fetchable without
     # auth). Optional — absent for public stores / older payloads.
     downloadUrl: Optional[str] = None
+    # Set by the Vercel upload route (never logged or returned from my-prints).
+    label_token: Optional[str] = None
 
     @field_validator("url")
     @classmethod
@@ -72,15 +76,25 @@ class BlobWebhookPayload(BaseModel):
             return None
         return validate_blob_https_url(value)
 
+    @field_validator("label_token")
+    @classmethod
+    def _validate_label_token(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        if not is_upload_label_token(value):
+            raise ValueError("invalid label token")
+        return value
+
 
 class LabelPayload(BaseModel):
     """Body POSTed by the Vercel site when a student labels a print."""
     job_id: str
     outcome: Literal["succeeded", "failed"]
     source: Literal["web", "email"] = "web"
-    # Required for source="web": the NetID typed on the label page, which must
-    # own the print. (Email links are authenticated by their signature instead.)
+    # Required for source="web": NetID ownership plus the per-upload token held
+    # only by the uploader's browser (from the upload flow). Email links use ?t=.
     netid: Optional[str] = None
+    label_token: Optional[str] = None
 
 
 def _key_ok(provided: str, secret: str) -> bool:
@@ -122,7 +136,7 @@ def create_app(
 
     @app.get("/api/printers")
     def printers() -> list[dict]:
-        return [m.snapshot() for m in get_monitors()]
+        return [public_printer_snapshot(m) for m in get_monitors()]
 
     @app.get("/api/printer/{serial}/camera")
     def camera(serial: str) -> Response:
@@ -161,6 +175,8 @@ def create_app(
         blob = {"pathname": payload.pathname, "url": payload.url}
         if payload.downloadUrl:
             blob["downloadUrl"] = payload.downloadUrl
+        if payload.label_token:
+            blob["label_token"] = payload.label_token
         watcher.enqueue_blob(blob)  # type: ignore[attr-defined]
         return {"ok": True, "enqueued": payload.pathname}
 
@@ -174,9 +190,20 @@ def create_app(
 
         names = {m.serial: m.name for m in get_monitors()}
         prints = db.list_jobs_for_netid(key, days=db.LABEL_WINDOW_DAYS, now=now())
+        public_prints = []
         for p in prints:
-            p["printer_name"] = names.get(p["printer_serial"], p["printer_serial"])
-        return {"netid": key, "window_days": db.LABEL_WINDOW_DAYS, "prints": prints}
+            public_prints.append({
+                "job_id": p["job_id"],
+                "filename": public_job_display_name(p.get("filename")),
+                "subtask_name": public_job_display_name(p.get("subtask_name")),
+                "printer_name": names.get(p["printer_serial"], p["printer_serial"]),
+                "start_time": p["start_time"],
+                "end_time": p["end_time"],
+                "user_label": p["user_label"],
+                "label_source": p["label_source"],
+                "match_confidence": p["match_confidence"],
+            })
+        return {"netid": key, "window_days": db.LABEL_WINDOW_DAYS, "prints": public_prints}
 
     @app.post("/api/label-webhook")
     def label_webhook(payload: LabelPayload, request: Request) -> dict:
@@ -200,6 +227,11 @@ def create_app(
 
         match = db.find_upload_for_job(job["subtask_name"], job["start_time"])
         if payload.source == "web":
+            token = (payload.label_token or "").strip()
+            if not token:
+                raise HTTPException(status_code=400, detail="label token is required")
+            if not db.verify_label_token(payload.job_id, token):
+                raise HTTPException(status_code=403, detail="invalid label token")
             claimed = normalize_netid(payload.netid)
             if not claimed:
                 raise HTTPException(status_code=400, detail="netid is required")

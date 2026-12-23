@@ -2,16 +2,17 @@
 
 import { useState } from "react";
 import { upload } from "@vercel/blob/client";
-import type { PrinterSnapshot } from "@/lib/station";
+import type { PublicPrinterSnapshot } from "@/lib/publicPrinters";
 import {
   buildPathname,
   EXPORT_HINT,
   hasZipSignature,
   isAllowedFilename,
 } from "@/lib/blob";
+import { saveUploadLabelToken } from "@/lib/labelTokenStorage";
 
 interface Props {
-  printers: PrinterSnapshot[];
+  printers: PublicPrinterSnapshot[];
 }
 
 export function UploadForm({ printers }: Props) {
@@ -56,12 +57,19 @@ export function UploadForm({ printers }: Props) {
     setProgress(0);
     setStatus({ kind: null, msg: "" });
     try {
-      const pathname = buildPathname(name.trim(), target, file.name);
+      const trimmedName = name.trim();
+      const pathname = buildPathname(trimmedName, target, file.name);
+      const mintRes = await fetch("/api/upload/label-token", { method: "POST" });
+      const mintBody = (await mintRes.json()) as { label_token?: string };
+      if (!mintRes.ok || !mintBody.label_token) {
+        throw new Error("Could not start upload. Please try again.");
+      }
+      saveUploadLabelToken(trimmedName, file.name, mintBody.label_token);
       const blob = await upload(pathname, file, {
         access: "private",
         handleUploadUrl: "/api/upload",
         multipart: true,
-        clientPayload: JSON.stringify({ studentName: name.trim(), targetPrinter: target }),
+        clientPayload: JSON.stringify({ label_token: mintBody.label_token }),
         onUploadProgress: (evt) => setProgress(Math.round(evt.percentage)),
       });
       setStatus({
@@ -101,7 +109,7 @@ export function UploadForm({ printers }: Props) {
             const state = (p.state || (p.connected ? "IDLE" : "OFFLINE")).toUpperCase();
             const label = p.connected ? `${p.name} — ${state}` : `${p.name} — OFFLINE`;
             return (
-              <option key={p.serial} value={p.serial}>
+              <option key={p.id} value={p.id}>
                 {label}
               </option>
             );

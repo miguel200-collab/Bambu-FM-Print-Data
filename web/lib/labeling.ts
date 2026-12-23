@@ -42,7 +42,6 @@ export interface MyPrint {
   filename: string | null;
   subtask_name: string | null;
   printer_name: string;
-  printer_serial: string;
   start_time: string | null;
   end_time: string | null;
   user_label: number | null; // 0 = succeeded, 1 = failed, null = not labeled yet

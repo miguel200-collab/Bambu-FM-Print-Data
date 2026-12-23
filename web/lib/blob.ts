@@ -2,8 +2,8 @@
 //
 // The pathname encodes everything the station's file_watcher needs to route the
 // file, so no separate metadata store is required:
-//   incoming/<safeName>__<targetSerial>__<originalFilename>
-// where targetSerial is "any" if the student didn't pick a specific printer.
+//   incoming/<safeName>__<targetId>__<originalFilename>
+// where targetId is a printer slug (or "any" if the student didn't pick one).
 //
 // With client-side uploads (handleUpload/upload from @vercel/blob/client), the
 // browser builds the pathname and uploads the file directly to Vercel Blob; the
