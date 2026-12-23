@@ -58,14 +58,14 @@ import httpx
 import database as db
 from mqtt_listener import PrinterMonitor
 from station import gcode_features, printer_uploader
+from station.archive_verify import verify_archived_upload
+from station.blob_client import BlobClient, blob_auth_headers
 from station.blob_urls import is_allowed_blob_url
 from station.matching import sanitize_name
 
 log = logging.getLogger(__name__)
 
-_BLOB_BASE = "https://blob.vercel-storage.com"
-_BLOB_DELETE_URL = f"{_BLOB_BASE}/delete"
-_BLOB_API_VERSION = "12"
+_BLOB_API_VERSION = "12"  # re-exported compat for tests that import from here
 _POLL_INTERVAL_S = 10.0
 # Random suffix inserted before .gcode.3mf when the upload route uses addRandomSuffix.
 _VERCEL_RANDOM_SUFFIX = re.compile(r"-[A-Za-z0-9][A-Za-z0-9_-]{3,}(?=\.gcode\.3mf$)", re.IGNORECASE)
@@ -141,6 +141,7 @@ class FileWatcher:
         self._inbox = Path(inbox_dir) if inbox_dir else base_dir / "BambuSubmissions"
         self._incoming.mkdir(parents=True, exist_ok=True)
         self._inbox.mkdir(parents=True, exist_ok=True)
+        self._blob_client = BlobClient(blob_token)
 
         # Webhook-driven queue: items are blob dicts with at least {pathname, url}.
         self._queue: queue.Queue[Optional[dict]] = queue.Queue()
@@ -240,34 +241,11 @@ class FileWatcher:
     # ------------------------------------------------------------------
 
     def _blob_auth_headers(self, *, json_body: bool = False) -> dict[str, str]:
-        headers = {
-            "authorization": f"Bearer {self._token}",
-            "x-api-version": _BLOB_API_VERSION,
-        }
-        if json_body:
-            headers["content-type"] = "application/json"
-        return headers
+        return blob_auth_headers(self._token, json_body=json_body)
 
     def _list_pending_blobs(self) -> list[dict]:
         """List blobs under the 'incoming/' prefix via the Vercel Blob REST API."""
-        headers = self._blob_auth_headers()
-        params = {"prefix": "incoming/", "limit": "100"}
-        out: list[dict] = []
-        cursor: Optional[str] = None
-        with httpx.Client(timeout=_TIMEOUT) as client:
-            for _ in range(10):  # paginate, cap at 10 pages
-                if cursor:
-                    params["cursor"] = cursor
-                resp = client.get(_BLOB_BASE, headers=headers, params=params)
-                if resp.status_code != 200:
-                    log.error("Blob list failed: HTTP %d %s", resp.status_code, resp.text[:200])
-                    return out
-                data = resp.json()
-                out.extend(data.get("blobs", []))
-                cursor = data.get("cursor")
-                if not data.get("hasMore") or not cursor:
-                    break
-        return out
+        return self._blob_client.list_incoming()
 
     def _download_blob(self, blob: dict, dest: Path) -> None:
         # Private Blob store: the plain `url` is not fetchable without auth, and
@@ -290,25 +268,7 @@ class FileWatcher:
 
     def _delete_blob(self, blob: dict) -> bool:
         """Delete the blob from Vercel. Returns True only if it is confirmed gone."""
-        url = blob.get("url")
-        if not url or not is_allowed_blob_url(url):
-            return False
-        headers = self._blob_auth_headers(json_body=True)
-        with httpx.Client(timeout=_TIMEOUT) as client:
-            resp = client.post(
-                _BLOB_DELETE_URL, headers=headers, json={"urls": [url]}
-            )
-        if resp.status_code in (200, 204):
-            return True
-        if resp.status_code == 404:
-            return True
-        log.warning(
-            "Blob delete returned HTTP %d for %s: %s",
-            resp.status_code,
-            url,
-            resp.text[:300],
-        )
-        return False
+        return self._blob_client.delete_blob(blob)
 
     def _retry_pending_deletes(self, listed_blobs: list[dict]) -> None:
         """Retry blob deletes for archived uploads that still show blob_deleted=0."""
@@ -334,20 +294,12 @@ class FileWatcher:
                     upload_id,
                 )
                 continue
-            archive = self._inbox / archive_rel
-            if not archive.is_file():
+            ok, reason = verify_archived_upload(self._inbox, row)
+            if not ok:
                 log.warning(
-                    "Blob delete retry: archive missing for upload %s (%s); skipping.",
+                    "Blob delete retry: upload %s not verified (%s); skipping.",
                     upload_id,
-                    archive_rel,
-                )
-                continue
-            sha256 = gcode_features.sha256_file(archive)
-            expected = row["file_sha256"]
-            if expected and expected != sha256:
-                log.error(
-                    "Blob delete retry: sha256 mismatch for upload %s; skipping delete.",
-                    upload_id,
+                    reason,
                 )
                 continue
             deleted = self._delete_blob({"url": blob_url})
@@ -457,13 +409,14 @@ class FileWatcher:
             )
             file_sha256 = gcode_features.sha256_file(archive)
             archive_rel = f"{student_folder.name}/{archive.name}"
+            archive_size = archive.stat().st_size
             db.mark_uploaded(
                 upload_id=upload_id,
                 printer_serial=printer_serial,
                 uploaded_at=_now(),
                 status="done",
             )
-            db.set_upload_archive(upload_id, archive_rel, file_sha256)
+            db.set_upload_archive(upload_id, archive_rel, file_sha256, archive_size)
             # 2. Delete the blob (non-fatal; the outcome is recorded so a blob that
             #    could not be deleted is not mistaken for a NEW upload later).
             self._delete_blob_safely(upload_id, blob)
