@@ -1,13 +1,8 @@
-// /api/my-prints — server-side proxy to the station's authenticated
-// GET /api/my-prints. The browser sends only a NetID; the station key is
-// attached here, so it never reaches a student's browser.
-//
-// NOTE: typing a NetID is not authentication — anyone who knows a NetID can list
-// that student's recent print filenames. Accepted for v1 (see AGENTS.md); the
-// email flow's signed links replace NetID entry later.
+// /api/my-prints — retired when personal print links are enabled (use signed links).
 
 import { NextResponse } from "next/server";
 import { normalizeNetId, STATION_OFFLINE_MESSAGE } from "@/lib/labeling";
+import { personalPrintLinksEnabled } from "@/lib/personalPrintLinks";
 import {
   StationUnavailableError,
   stationErrorMessage,
@@ -19,6 +14,16 @@ export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 export async function GET(req: Request) {
+  if (personalPrintLinksEnabled()) {
+    return NextResponse.json(
+      {
+        error:
+          "Listing prints by NetID alone is no longer available. Request a personal link from My prints.",
+      },
+      { status: 410 },
+    );
+  }
+
   const netid = normalizeNetId(new URL(req.url).searchParams.get("netid"));
   if (!netid) {
     return NextResponse.json({ error: "Enter your NetID." }, { status: 400 });

@@ -7,7 +7,7 @@ import {
   type MyPrintsResponse,
   type Outcome,
 } from "@/lib/labeling";
-import { labelTokenForPrint } from "@/lib/labelTokenStorage";
+import { allUploadLabelTokens, labelTokenForPrint } from "@/lib/labelTokenStorage";
 
 const STORAGE_KEY = "labelNetId";
 
@@ -17,7 +17,7 @@ function formatEnded(iso: string | null): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
 }
 
-export function LabelPrints() {
+export function LabelPrints({ personalLinksEnabled = false }: { personalLinksEnabled?: boolean }) {
   const [netid, setNetid] = useState("");
   const [prints, setPrints] = useState<MyPrint[] | null>(null);
   const [windowDays, setWindowDays] = useState(14);
@@ -47,9 +47,19 @@ export function LabelPrints() {
     setError("");
     setRowMsg({});
     try {
-      const res = await fetch(`/api/my-prints?netid=${encodeURIComponent(netid.trim())}`, {
-        cache: "no-store",
-      });
+      const res = personalLinksEnabled
+        ? await fetch("/api/uploader-prints", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              netid: netid.trim(),
+              label_tokens: allUploadLabelTokens(),
+            }),
+            cache: "no-store",
+          })
+        : await fetch(`/api/my-prints?netid=${encodeURIComponent(netid.trim())}`, {
+            cache: "no-store",
+          });
       const data = (await res.json()) as MyPrintsResponse & { error?: string };
       if (!res.ok) {
         setPrints(null);
@@ -145,9 +155,16 @@ export function LabelPrints() {
 
       {prints !== null && prints.length === 0 && (
         <div className="center-note" style={{ marginTop: "1.5rem" }}>
-          No finished prints from the last {windowDays} days were found for that NetID.
-          A print shows up here after it ends, if it was printed from a file you
-          submitted through this site.
+          No finished prints from the last {windowDays} days were found for that NetID
+          {personalLinksEnabled
+            ? " on this device. Submit from this browser, or use "
+            : ". A print shows up here after it ends, if it was printed from a file you submitted through this site."}
+          {personalLinksEnabled && (
+            <a href="/my-prints/request" style={{ textDecoration: "underline" }}>
+              My prints
+            </a>
+          )}
+          {personalLinksEnabled && " for your full history."}
         </div>
       )}
 

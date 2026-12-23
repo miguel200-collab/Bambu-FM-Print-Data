@@ -610,6 +610,42 @@ def ensure_label_token(upload_id: str) -> str:
         return token
 
 
+def archive_for_job(job_id: str) -> Optional[tuple[str, str]]:
+    """Return ``(normalized netid, archive_path)`` for a print job, or None."""
+    job = get_job(job_id)
+    if job is None:
+        return None
+    match = find_upload_for_job(job["subtask_name"], job["start_time"])
+    if match.upload is None:
+        return None
+    upload_id = match.upload["upload_id"]
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT student_name, archive_path FROM uploads WHERE upload_id = ?",
+            (upload_id,),
+        ).fetchone()
+    if row is None or not row["archive_path"]:
+        return None
+    student = normalize_netid(row["student_name"])
+    if not student:
+        return None
+    return student, str(row["archive_path"])
+
+
+def list_jobs_for_netid_with_label_tokens(
+    netid: str,
+    label_tokens: list[str],
+    days: int = LABEL_WINDOW_DAYS,
+    now: Optional[datetime] = None,
+) -> list[dict[str, Any]]:
+    """Prints for ``netid`` where at least one ``label_token`` matches the upload."""
+    tokens = [t for t in label_tokens if t]
+    if not tokens:
+        return []
+    prints = list_jobs_for_netid(netid, days=days, now=now)
+    return [p for p in prints if any(verify_label_token(p["job_id"], t) for t in tokens)]
+
+
 def verify_label_token(job_id: str, token: str) -> bool:
     """True when ``token`` matches the upload tied to this ended job."""
     if not token:
