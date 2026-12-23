@@ -45,13 +45,14 @@ from __future__ import annotations
 import logging
 import queue
 import re
+import sqlite3
 import threading
 import time
 import uuid
 from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple, Optional
 
 import httpx
 
@@ -67,8 +68,14 @@ _BLOB_BASE = "https://blob.vercel-storage.com"
 _BLOB_DELETE_URL = f"{_BLOB_BASE}/delete"
 _BLOB_API_VERSION = "12"
 _POLL_INTERVAL_S = 10.0
-# Random suffix inserted before .gcode.3mf when the upload route uses addRandomSuffix.
-_VERCEL_RANDOM_SUFFIX = re.compile(r"-[A-Za-z0-9][A-Za-z0-9_-]{3,}(?=\.gcode\.3mf$)", re.IGNORECASE)
+# Vercel addRandomSuffix: long alphanumeric token only (no '-' or '_' inside).
+_VERCEL_RANDOM_SUFFIX = re.compile(r"-[A-Za-z0-9]{20,}(?=\.gcode\.3mf$)")
+_LIST_PAGE_CAP = 10
+
+
+class BlobListResult(NamedTuple):
+    blobs: list[dict]
+    complete: bool
 _CHUNK = 5 * 1024 * 1024
 _TIMEOUT = httpx.Timeout(connect=10.0, read=120.0, write=120.0, pool=10.0)
 def _now() -> str:
@@ -158,14 +165,17 @@ class FileWatcher:
         # Catch up on anything uploaded while the station was offline (or whose
         # webhook was missed). This is the only `list` we do at startup.
         try:
-            pending = self._list_pending_blobs()
-            self._retry_pending_deletes(pending)
-            for blob in pending:
+            listed = self._list_pending_blobs()
+            try:
+                self._retry_pending_deletes(listed.blobs, list_complete=listed.complete)
+            except Exception as retry_exc:
+                log.exception("FileWatcher blob delete retry failed: %s", retry_exc)
+            for blob in listed.blobs:
                 if self._already_processed(blob):
                     continue
                 self._queue.put(blob)
-            if pending:
-                log.info("FileWatcher: %d pending blob(s) on startup.", len(pending))
+            if listed.blobs:
+                log.info("FileWatcher: %d pending blob(s) on startup.", len(listed.blobs))
         except Exception as exc:  # don't let startup catch-up kill the watcher
             log.exception("FileWatcher startup catch-up failed: %s", exc)
         self._thread = threading.Thread(
@@ -223,12 +233,15 @@ class FileWatcher:
 
     def _fallback_poll(self) -> None:
         """Rare safety-net list. Enqueues any pending blobs not already handled."""
-        blobs = self._list_pending_blobs()
-        self._retry_pending_deletes(blobs)
-        if not blobs:
+        listed = self._list_pending_blobs()
+        try:
+            self._retry_pending_deletes(listed.blobs, list_complete=listed.complete)
+        except Exception as retry_exc:
+            log.exception("FileWatcher blob delete retry failed: %s", retry_exc)
+        if not listed.blobs:
             return
-        log.info("FileWatcher fallback: %d pending blob(s).", len(blobs))
-        for blob in blobs:
+        log.info("FileWatcher fallback: %d pending blob(s).", len(listed.blobs))
+        for blob in listed.blobs:
             if self._stop_event.is_set():
                 return
             if self._already_processed(blob):
@@ -248,26 +261,32 @@ class FileWatcher:
             headers["content-type"] = "application/json"
         return headers
 
-    def _list_pending_blobs(self) -> list[dict]:
+    def _list_pending_blobs(self) -> BlobListResult:
         """List blobs under the 'incoming/' prefix via the Vercel Blob REST API."""
         headers = self._blob_auth_headers()
         params = {"prefix": "incoming/", "limit": "100"}
         out: list[dict] = []
         cursor: Optional[str] = None
         with httpx.Client(timeout=_TIMEOUT) as client:
-            for _ in range(10):  # paginate, cap at 10 pages
+            for _ in range(_LIST_PAGE_CAP):
                 if cursor:
                     params["cursor"] = cursor
                 resp = client.get(_BLOB_BASE, headers=headers, params=params)
                 if resp.status_code != 200:
-                    log.error("Blob list failed: HTTP %d %s", resp.status_code, resp.text[:200])
-                    return out
+                    log.error(
+                        "Blob list failed: HTTP %d %s",
+                        resp.status_code,
+                        resp.text[:300],
+                    )
+                    return BlobListResult(out, False)
                 data = resp.json()
                 out.extend(data.get("blobs", []))
                 cursor = data.get("cursor")
-                if not data.get("hasMore") or not cursor:
-                    break
-        return out
+                has_more = bool(data.get("hasMore") and cursor)
+                if not has_more:
+                    return BlobListResult(out, True)
+            log.warning("Blob list hit page cap (%d); list may be incomplete", _LIST_PAGE_CAP)
+            return BlobListResult(out, False)
 
     def _download_blob(self, blob: dict, dest: Path) -> None:
         # Private Blob store: the plain `url` is not fetchable without auth, and
@@ -302,58 +321,82 @@ class FileWatcher:
             return True
         if resp.status_code == 404:
             return True
+        detail = resp.text[:300]
         log.warning(
-            "Blob delete returned HTTP %d for %s: %s",
+            "Blob delete returned HTTP %d: %s",
             resp.status_code,
-            url,
-            resp.text[:300],
+            detail,
         )
         return False
 
-    def _retry_pending_deletes(self, listed_blobs: list[dict]) -> None:
+    def _retry_pending_deletes(self, listed_blobs: list[dict], *, list_complete: bool) -> None:
         """Retry blob deletes for archived uploads that still show blob_deleted=0."""
+        if not list_complete:
+            log.info("Blob delete retry skipped: blob list was incomplete or failed")
+            return
         listed_urls = {b["url"] for b in listed_blobs if b.get("url")}
         for row in db.list_uploads_needing_blob_delete():
             if self._stop_event.is_set():
                 return
             upload_id = row["upload_id"]
-            blob_url = row["blob_url"]
-            archive_rel = row["archive_path"]
-            if not blob_url:
+            try:
+                outcome = self._retry_one_pending_delete(row, listed_urls)
+            except Exception as exc:  # noqa: BLE001 — one row must not abort the pass
+                log.warning("Blob delete retry failed for upload %s: %s", upload_id, exc)
                 continue
-            if blob_url not in listed_urls:
-                log.info(
-                    "Blob delete retry: %s no longer listed; marking deleted.",
-                    blob_url,
-                )
-                db.set_blob_deleted(upload_id, True)
-                continue
-            if not archive_rel:
-                log.warning(
-                    "Blob delete retry: upload %s has no archive_path; skipping.",
-                    upload_id,
-                )
-                continue
-            archive = self._inbox / archive_rel
-            if not archive.is_file():
-                log.warning(
-                    "Blob delete retry: archive missing for upload %s (%s); skipping.",
-                    upload_id,
-                    archive_rel,
-                )
-                continue
-            sha256 = gcode_features.sha256_file(archive)
-            expected = row["file_sha256"]
-            if expected and expected != sha256:
-                log.error(
-                    "Blob delete retry: sha256 mismatch for upload %s; skipping delete.",
-                    upload_id,
-                )
-                continue
+            if outcome is not None:
+                db.set_blob_deleted(upload_id, outcome)
+
+    def _retry_one_pending_delete(
+        self, row: sqlite3.Row, listed_urls: set[str]
+    ) -> Optional[bool]:
+        """Return True/False to set blob_deleted, or None if unchanged."""
+        upload_id = row["upload_id"]
+        blob_url = row["blob_url"]
+        archive_rel = row["archive_path"]
+        if not blob_url:
+            return None
+        if blob_url not in listed_urls:
+            log.info(
+                "Blob delete retry: upload %s no longer listed; marking deleted.",
+                upload_id,
+            )
+            return True
+        if not archive_rel:
+            log.warning("Blob delete retry: upload %s has no archive_path; skipping.", upload_id)
+            return None
+        archive = self._inbox / archive_rel
+        if not archive.is_file():
+            log.warning(
+                "Blob delete retry: archive missing for upload %s (%s); skipping.",
+                upload_id,
+                archive_rel,
+            )
+            return None
+        expected_sha = row["file_sha256"]
+        expected_size = row["archive_file_size"]
+        if not expected_sha or expected_size is None:
+            log.warning(
+                "Blob delete retry: upload %s missing archive hash/size; skipping delete.",
+                upload_id,
+            )
+            return None
+        sha256 = gcode_features.sha256_file(archive)
+        size = archive.stat().st_size
+        if expected_sha != sha256 or int(expected_size) != size:
+            log.error(
+                "Blob delete retry: archive mismatch for upload %s; skipping delete.",
+                upload_id,
+            )
+            return None
+        try:
             deleted = self._delete_blob({"url": blob_url})
-            if deleted:
-                log.info("Blob delete retry succeeded for upload %s", upload_id)
-            db.set_blob_deleted(upload_id, deleted)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Blob delete retry: delete failed for upload %s: %s", upload_id, exc)
+            return False
+        if deleted:
+            log.info("Blob delete retry succeeded for upload %s", upload_id)
+        return deleted
 
     def _delete_blob_safely(self, upload_id: str, blob: dict) -> None:
         """
@@ -456,6 +499,7 @@ class FileWatcher:
                 "Archived %s (target %s) to %s", renamed, printer_name, archive
             )
             file_sha256 = gcode_features.sha256_file(archive)
+            file_size = archive.stat().st_size
             archive_rel = f"{student_folder.name}/{archive.name}"
             db.mark_uploaded(
                 upload_id=upload_id,
@@ -463,7 +507,13 @@ class FileWatcher:
                 uploaded_at=_now(),
                 status="done",
             )
-            db.set_upload_archive(upload_id, archive_rel, file_sha256)
+            db.set_upload_archive(
+                upload_id,
+                archive_rel,
+                file_sha256,
+                file_size,
+                renamed_filename=archive.name if archive.name != renamed else None,
+            )
             # 2. Delete the blob (non-fatal; the outcome is recorded so a blob that
             #    could not be deleted is not mistaken for a NEW upload later).
             self._delete_blob_safely(upload_id, blob)
@@ -600,4 +650,4 @@ class FileWatcher:
         return monitors[0]
 
 
-__all__ = ["FileWatcher", "blob_identity"]
+__all__ = ["BlobListResult", "FileWatcher", "blob_identity"]

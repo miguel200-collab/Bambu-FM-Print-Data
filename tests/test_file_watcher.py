@@ -74,8 +74,13 @@ def test_parse_pathname():
     assert p("incoming/") == ("anon", "any", "submission.gcode.3mf")
     # the filename may itself contain "__"
     assert p("incoming/a__any__x__y.gcode.3mf") == ("a", "any", "x__y.gcode.3mf")
-    # Vercel addRandomSuffix on the filename segment (old pathnames still parse)
-    assert p("incoming/ab123__any__bracket-randomsuffix.gcode.3mf") == (
+    # Vercel addRandomSuffix: long token only (hyphenated model names are preserved)
+    assert p("incoming/ab123__any__phone-stand.gcode.3mf") == (
+        "ab123",
+        "any",
+        "phone-stand.gcode.3mf",
+    )
+    assert p("incoming/ab123__any__bracket-" + "a" * 24 + ".gcode.3mf") == (
         "ab123",
         "any",
         "bracket.gcode.3mf",
@@ -317,7 +322,9 @@ def test_list_pending_blobs_paginates_with_bearer_and_prefix(plain, mock_http):
         return httpx.Response(200, json={"blobs": [{"pathname": "incoming/b"}], "hasMore": False})
 
     mock_http(handler)
-    assert [b["pathname"] for b in plain._list_pending_blobs()] == ["incoming/a", "incoming/b"]
+    listed = plain._list_pending_blobs()
+    assert [b["pathname"] for b in listed.blobs] == ["incoming/a", "incoming/b"]
+    assert listed.complete is True
     assert all(r.headers["authorization"] == "Bearer tok" for r in seen)
     assert all(r.headers["x-api-version"] == "12" for r in seen)
     assert seen[0].url.params["prefix"] == "incoming/"
@@ -334,7 +341,9 @@ def test_list_pending_blobs_returns_what_it_has_on_an_error_page(plain, mock_htt
         return httpx.Response(500, text="boom")
 
     mock_http(handler)
-    assert [b["pathname"] for b in plain._list_pending_blobs()] == ["incoming/a"]
+    listed = plain._list_pending_blobs()
+    assert [b["pathname"] for b in listed.blobs] == ["incoming/a"]
+    assert listed.complete is False
 
 
 def test_list_pending_blobs_caps_pages(plain, mock_http):
@@ -342,8 +351,9 @@ def test_list_pending_blobs_caps_pages(plain, mock_http):
     calls = []
     mock_http(lambda req: calls.append(1) or httpx.Response(
         200, json={"blobs": [], "hasMore": True, "cursor": "again"}))
-    plain._list_pending_blobs()
+    listed = plain._list_pending_blobs()
     assert len(calls) == 10
+    assert listed.complete is False
 
 
 def test_delete_blob_sends_authenticated_post_delete(plain, mock_http):
@@ -585,7 +595,7 @@ def test_startup_catch_up_enqueues_only_unprocessed_blobs(plain, monkeypatch):
     db.mark_uploaded("u-old", None, "2026-10-01T00:00:00+00:00", status="done")
     new = blob(filename="new.gcode.3mf")
     processed, got_new = [], threading.Event()
-    monkeypatch.setattr(plain, "_list_pending_blobs", lambda: [done, new])
+    monkeypatch.setattr(plain, "_list_pending_blobs", lambda: fw.BlobListResult([done, new], True))
     monkeypatch.setattr(plain, "_process_blob", lambda b: (processed.append(b["pathname"]), got_new.set()))
     plain.start()
     try:
@@ -598,7 +608,7 @@ def test_startup_catch_up_enqueues_only_unprocessed_blobs(plain, monkeypatch):
 def test_webhook_enqueue_is_processed_by_the_worker_thread(plain, monkeypatch):
     seen = threading.Event()
     got = []
-    monkeypatch.setattr(plain, "_list_pending_blobs", lambda: [])
+    monkeypatch.setattr(plain, "_list_pending_blobs", lambda: fw.BlobListResult([], True))
     monkeypatch.setattr(plain, "_process_blob", lambda b: (got.append(b), seen.set()))
     plain.start()
     try:
@@ -618,7 +628,7 @@ def test_a_crashing_blob_never_kills_the_worker(plain, monkeypatch):
             raise RuntimeError("boom")
         second.set()
 
-    monkeypatch.setattr(plain, "_list_pending_blobs", lambda: [])
+    monkeypatch.setattr(plain, "_list_pending_blobs", lambda: fw.BlobListResult([], True))
     monkeypatch.setattr(plain, "_process_blob", process)
     plain.start()
     try:
@@ -638,7 +648,7 @@ def test_fallback_poll_enqueues_pending_blobs_that_are_not_done(plain, monkeypat
     )
     db.mark_uploaded("u-old", None, "2026-10-01T00:00:00+00:00", status="done")
     new = blob(filename="new.gcode.3mf")
-    monkeypatch.setattr(plain, "_list_pending_blobs", lambda: [done, new])
+    monkeypatch.setattr(plain, "_list_pending_blobs", lambda: fw.BlobListResult([done, new], True))
     plain._fallback_poll()
     assert plain._queue.get_nowait() == new
     assert plain._queue.empty()
@@ -655,7 +665,7 @@ def test_retry_pending_delete_marks_unlisted_blob_deleted(harness, monkeypatch):
     harness.payload = good_3mf_bytes(harness.tmp_path)
     harness.watcher._process_blob(b)
     assert upload_row()["blob_deleted"] == 0
-    harness.watcher._retry_pending_deletes([])
+    harness.watcher._retry_pending_deletes([], list_complete=True)
     assert upload_row()["blob_deleted"] == 1
 
 
@@ -666,7 +676,7 @@ def test_retry_pending_delete_retries_listed_blob(harness, monkeypatch):
     harness.payload = good_3mf_bytes(harness.tmp_path)
     harness.watcher._process_blob(b)
     harness.watcher._delete_blob = lambda blob: calls.append(blob) or True
-    harness.watcher._retry_pending_deletes([b])
+    harness.watcher._retry_pending_deletes([b], list_complete=True)
     assert upload_row()["blob_deleted"] == 1
     assert len(calls) == 2
 
@@ -697,3 +707,199 @@ def test_startup_catch_up_failure_does_not_prevent_startup(plain, monkeypatch):
         assert plain._thread.is_alive()
     finally:
         plain.stop()
+
+
+# =========================================================================== PR #4 verifier regressions
+
+
+def _blob_list(blobs, complete=True):
+    return fw.BlobListResult(blobs, complete)
+
+
+def test_incomplete_blob_list_does_not_mark_unlisted_deleted(harness):
+    b = blob(url=blob_url("pending"))
+    harness.watcher._delete_blob = lambda blob: False
+    harness.payload = good_3mf_bytes(harness.tmp_path)
+    harness.watcher._process_blob(b)
+    assert upload_row()["blob_deleted"] == 0
+    harness.watcher._retry_pending_deletes([], list_complete=False)
+    assert upload_row()["blob_deleted"] == 0
+
+
+def test_list_error_page_makes_retry_skip_marking_deleted(harness, monkeypatch):
+    harness.watcher._delete_blob = lambda blob: False
+    harness.payload = good_3mf_bytes(harness.tmp_path)
+    harness.watcher._process_blob(blob(url=blob_url("x")))
+    assert upload_row()["blob_deleted"] == 0
+    monkeypatch.setattr(
+        harness.watcher, "_list_pending_blobs", lambda: _blob_list([], False),
+    )
+    harness.watcher._fallback_poll()
+    assert upload_row()["blob_deleted"] == 0
+
+
+def test_retry_missing_sha_or_size_skips_delete(harness):
+    b = blob(url=blob_url("nometadata"))
+    harness.watcher._delete_blob = lambda blob: False
+    harness.payload = good_3mf_bytes(harness.tmp_path)
+    harness.watcher._process_blob(b)
+    upload_id = upload_row()["upload_id"]
+    with sqlite3.connect(db.DB_PATH) as conn:
+        conn.execute("UPDATE uploads SET file_sha256 = NULL WHERE upload_id = ?", (upload_id,))
+    deletes = []
+    harness.watcher._delete_blob = lambda blob: deletes.append(blob) or True
+    harness.watcher._retry_pending_deletes([b], list_complete=True)
+    assert deletes == []
+    assert upload_row()["blob_deleted"] == 0
+
+
+def test_retry_connect_error_on_one_row_continues_to_enqueue(plain, monkeypatch, tmp_db):
+    done = blob(filename="old.gcode.3mf")
+    db.create_upload(
+        "u-old", fw.blob_identity(done), "ab123", "old", "ab123_old.gcode.3mf", "any",
+        "2026-10-01T00:00:00+00:00", blob_url=done["url"],
+    )
+    db.mark_uploaded("u-old", None, "2026-10-01T00:00:00+00:00", status="done")
+    db.set_upload_archive("u-old", "ab123/ab123_old.gcode.3mf", "a" * 64, 3)
+    new = blob(filename="new.gcode.3mf")
+
+    def explode_retry(blobs, *, list_complete):
+        if list_complete:
+            raise httpx.ConnectError("flaky")
+
+    processed, got = [], threading.Event()
+    monkeypatch.setattr(plain, "_list_pending_blobs", lambda: _blob_list([done, new], True))
+    monkeypatch.setattr(plain, "_retry_pending_deletes", explode_retry)
+    monkeypatch.setattr(plain, "_process_blob", lambda b: (processed.append(b["pathname"]), got.set()))
+    plain.start()
+    try:
+        assert got.wait(3.0)
+    finally:
+        plain.stop()
+    assert processed == [new["pathname"]]
+
+
+def test_delete_failure_logs_response_snippet_not_token(plain, mock_http, caplog):
+    body = "x" * 400
+    mock_http(lambda req: httpx.Response(500, text=body))
+    url = blob_url("del")
+    with caplog.at_level("WARNING", logger="station.file_watcher"):
+        assert plain._delete_blob({"url": url}) is False
+    record = next(r for r in caplog.records if "Blob delete returned HTTP 500" in r.message)
+    assert "Bearer" not in record.message
+    assert "authorization" not in record.message.lower()
+    assert "x" * 300 in record.message
+    assert "x" * 301 not in record.message
+
+
+def test_delete_404_counts_as_gone(plain, mock_http):
+    mock_http(lambda req: httpx.Response(404, text="not found"))
+    assert plain._delete_blob({"url": blob_url("gone")}) is True
+
+
+def test_delete_rejects_disallowed_url_without_http(plain, mock_http):
+    seen = []
+    mock_http(lambda req: seen.append(req))
+    assert plain._delete_blob({"url": "https://evil.com/x"}) is False
+    assert seen == []
+
+
+def _upload_archive_path(upload_id: str) -> str:
+    with sqlite3.connect(db.DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT archive_path FROM uploads WHERE upload_id = ?", (upload_id,),
+        ).fetchone()
+        assert row is not None
+        return row["archive_path"]
+
+
+def test_retry_skips_when_archive_file_missing(harness):
+    b = blob(url=blob_url("missingfile"))
+    harness.watcher._delete_blob = lambda blob: False
+    harness.payload = good_3mf_bytes(harness.tmp_path)
+    harness.watcher._process_blob(b)
+    rel = _upload_archive_path(upload_row()["upload_id"])
+    (harness.inbox / rel).unlink()
+    harness.watcher._delete_blob = lambda blob: pytest.fail("must not delete")
+    harness.watcher._retry_pending_deletes([b], list_complete=True)
+    assert upload_row()["blob_deleted"] == 0
+
+
+def test_retry_skips_on_sha_mismatch(harness):
+    b = blob(url=blob_url("badsha"))
+    harness.watcher._delete_blob = lambda blob: False
+    harness.payload = good_3mf_bytes(harness.tmp_path)
+    harness.watcher._process_blob(b)
+    upload_id = upload_row()["upload_id"]
+    with sqlite3.connect(db.DB_PATH) as conn:
+        conn.execute("UPDATE uploads SET file_sha256 = ? WHERE upload_id = ?", ("0" * 64, upload_id))
+    harness.watcher._delete_blob = lambda blob: pytest.fail("must not delete")
+    harness.watcher._retry_pending_deletes([b], list_complete=True)
+    assert upload_row()["blob_deleted"] == 0
+
+
+def test_startup_invokes_retry_when_list_complete(plain, monkeypatch):
+    calls = []
+
+    def retry(blobs, *, list_complete):
+        calls.append(list_complete)
+
+    monkeypatch.setattr(plain, "_list_pending_blobs", lambda: _blob_list([], True))
+    monkeypatch.setattr(plain, "_retry_pending_deletes", retry)
+    plain.start()
+    plain.stop()
+    assert calls == [True]
+
+
+def test_fallback_poll_invokes_retry_when_list_complete(plain, monkeypatch):
+    calls = []
+    monkeypatch.setattr(plain, "_list_pending_blobs", lambda: _blob_list([], True))
+    monkeypatch.setattr(
+        plain, "_retry_pending_deletes", lambda b, *, list_complete: calls.append(list_complete),
+    )
+    plain._fallback_poll()
+    assert calls == [True]
+
+
+def test_vercel_suffix_keeps_student_hyphenated_names():
+    p = fw.FileWatcher._parse_pathname
+    assert p("incoming/ab123__any__phone-stand.gcode.3mf") == (
+        "ab123", "any", "phone-stand.gcode.3mf",
+    )
+    long_suffix = "-" + ("a" * 24)
+    assert p(f"incoming/ab123__any__bracket{long_suffix}.gcode.3mf") == (
+        "ab123", "any", "bracket.gcode.3mf",
+    )
+
+
+def test_collision_archive_updates_renamed_filename(harness):
+    harness.payload = good_3mf_bytes(harness.tmp_path, names=["A"])
+    harness.watcher._process_blob(blob(url=blob_url("first")))
+    harness.payload = good_3mf_bytes(harness.tmp_path, names=["A"], config_overrides={"wall_loops": "6"})
+    harness.watcher._process_blob(blob(url=blob_url("second")))
+    rows = {r["renamed_filename"]: r for r in db.list_recent_uploads(10)}
+    assert "ab123_bracket.gcode.3mf" in rows
+    suffixed = [k for k in rows if k.startswith("ab123_bracket_") and k.endswith(".gcode.3mf")]
+    assert len(suffixed) == 1
+
+
+def test_migration_from_pre_pr4_uploads_schema(tmp_path, monkeypatch):
+    """Pre-PR uploads table (no archive_path/blob_url/archive_file_size) migrates cleanly."""
+    path = tmp_path / "legacy.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE uploads (upload_id TEXT PRIMARY KEY, blob_key TEXT NOT NULL, student_name TEXT,"
+        " original_filename TEXT, renamed_filename TEXT, target_printer TEXT, printer_serial TEXT,"
+        " upload_status TEXT NOT NULL, error_message TEXT, received_at TEXT, uploaded_at TEXT,"
+        " era INTEGER, file_sha256 TEXT, gcode_md5 TEXT, design_family_id TEXT, attempt_index INTEGER,"
+        " config_diff TEXT, blob_deleted INTEGER)"
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(db, "DB_PATH", path)
+    db.init_db()
+    conn = sqlite3.connect(path)
+    info = {row[1] for row in conn.execute("PRAGMA table_info(uploads)")}
+    conn.close()
+    assert {"archive_path", "blob_url", "archive_file_size"}.issubset(info)
