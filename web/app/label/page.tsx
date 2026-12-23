@@ -4,6 +4,7 @@ import { LabelByLink } from "@/components/LabelByLink";
 import { LabelPrints } from "@/components/LabelPrints";
 import { FAILURE_DEFINITION } from "@/lib/labeling";
 import { resolveLabelLink } from "@/lib/labelLinks";
+import { personalPrintLinksEnabled } from "@/lib/personalPrintLinks";
 
 // Depends on the ?t= query string (future email links).
 export const dynamic = "force-dynamic";
@@ -20,6 +21,7 @@ export default function LabelPage({
 }) {
   const t = typeof searchParams.t === "string" ? searchParams.t : undefined;
   const { linked, problem } = resolveLabelLink(t);
+  const personalOn = personalPrintLinksEnabled();
 
   return (
     <>
@@ -33,6 +35,7 @@ export default function LabelPage({
             <a href="/">Printers</a>
             <a href="/#submit">Submit</a>
             <a href="/label" className="active">Label</a>
+            <a href="/my-prints/request">My prints</a>
           </nav>
           <div className="topbar-right">
             <ThemeToggle />
@@ -65,7 +68,7 @@ export default function LabelPage({
           {linked ? (
             <LabelByLink token={linked.token} filename={linked.filename} printer={linked.printer} />
           ) : (
-            <LabelPrints />
+            <LabelPrints personalLinksEnabled={personalOn} />
           )}
         </section>
 
