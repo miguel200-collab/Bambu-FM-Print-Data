@@ -561,6 +561,16 @@ progress {
   min-height: 0;
 }
 
+/* ---------- Footer (root layout) ---------- */
+.site-footer-wrap {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 0 1.25rem 2rem;
+}
+.site-footer-wrap .footer {
+  margin-top: 2rem;
+}
+
 /* ---------- Footer ---------- */
 .footer {
   margin-top: 4rem;
@@ -568,11 +578,83 @@ progress {
   border-top: 1px solid var(--border);
   display: flex;
   justify-content: space-between;
+  align-items: flex-start;
   gap: 1rem;
   flex-wrap: wrap;
   font-size: 0.72rem;
   letter-spacing: 0.1em;
   text-transform: uppercase;
+  color: var(--text-muted);
+}
+.footer-brand {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.footer-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+}
+.footer-nav a {
+  color: var(--text-muted);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.footer-nav a:hover {
+  color: var(--text);
+}
+
+.upload-notice {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  line-height: 1.45;
+  margin: 0.25rem 0 0;
+  grid-column: 1 / -1;
+}
+.upload-notice a {
+  color: var(--text);
+}
+
+/* ---------- Legal pages ---------- */
+.legal-page {
+  max-width: 42rem;
+}
+.legal-doc {
+  font-size: 0.92rem;
+  line-height: 1.55;
+  color: var(--text);
+}
+.legal-doc h1.legal-title {
+  font-size: 1.5rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  margin: 0 0 0.35rem;
+}
+.legal-updated {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin: 0 0 1.25rem;
+}
+.legal-doc h2 {
+  font-size: 0.85rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  margin: 1.5rem 0 0.5rem;
+}
+.legal-doc ul {
+  margin: 0.35rem 0 0.75rem;
+  padding-left: 1.25rem;
+}
+.legal-doc li {
+  margin-bottom: 0.45rem;
+}
+.legal-doc a {
+  color: var(--accent);
+}
+.legal-credit {
+  margin-top: 2rem;
+  font-size: 0.72rem;
   color: var(--text-muted);
 }
 

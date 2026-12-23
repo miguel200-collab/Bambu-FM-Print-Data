@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
-import { ThemeToggle } from "@/components/ThemeToggle";
 import { PersonalPrints } from "@/components/PersonalPrints";
+import { SiteTopbar } from "@/components/SiteTopbar";
 import { FAILURE_DEFINITION } from "@/lib/labeling";
+import { getSiteLegalConfig } from "@/lib/siteLegal";
 import {
   personalPrintLinkSecret,
   personalPrintLinksEnabled,
@@ -10,10 +11,13 @@ import {
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: "My prints — MakerLAB // Cornell Tech",
-  description: "Your private MakerLAB print history.",
-};
+export function generateMetadata(): Metadata {
+  const c = getSiteLegalConfig();
+  return {
+    title: c.myPrintsPageTitle,
+    description: c.myPrintsPageDescription,
+  };
+}
 
 export default function MyPrintsPage({
   searchParams,
@@ -21,6 +25,7 @@ export default function MyPrintsPage({
   searchParams: { t?: string | string[] };
 }) {
   const t = typeof searchParams.t === "string" ? searchParams.t : undefined;
+  const legal = getSiteLegalConfig();
   const enabled = personalPrintLinksEnabled();
   const secret = personalPrintLinkSecret();
   const verified =
@@ -30,7 +35,7 @@ export default function MyPrintsPage({
   if (!enabled) {
     problem = "Personal print links are not enabled on this site yet.";
   } else if (!t) {
-    problem = "Use the link from your Cornell email, or request a new one below.";
+    problem = "Use the link from your email, or request a new one below.";
   } else if (!verified.ok) {
     problem =
       verified.reason === "expired"
@@ -40,25 +45,7 @@ export default function MyPrintsPage({
 
   return (
     <>
-      <header className="topbar">
-        <div className="topbar-inner">
-          <div className="brand">
-            <span className="brand-mark" />
-            MAKERLAB <span className="brand-dim">{"// CORNELL TECH"}</span>
-          </div>
-          <nav className="nav">
-            <a href="/">Printers</a>
-            <a href="/#submit">Submit</a>
-            <a href="/label">Label</a>
-            <a href="/my-prints/request" className="active">
-              My prints
-            </a>
-          </nav>
-          <div className="topbar-right">
-            <ThemeToggle />
-          </div>
-        </div>
-      </header>
+      <SiteTopbar config={legal} active="myprints" />
 
       <main className="page">
         <section className="hero">
@@ -66,8 +53,8 @@ export default function MyPrintsPage({
             <span className="plus">+</span>MY <span className="dim">{"// PRINTS"}</span>
           </h1>
           <p className="hero-sub">
-            Your private print history for the last two weeks. Label outcomes and download
-            your archived files while the lab station is online.
+            Your private print history for the last two weeks. Label outcomes and download your
+            archived files while the lab station is online.
           </p>
         </section>
 
@@ -90,11 +77,6 @@ export default function MyPrintsPage({
           )}
           {verified.ok && t ? <PersonalPrints token={t} /> : null}
         </section>
-
-        <footer className="footer">
-          <span>Cornell Tech MakerLAB</span>
-          <span>Bambu Farm Dashboard</span>
-        </footer>
       </main>
     </>
   );

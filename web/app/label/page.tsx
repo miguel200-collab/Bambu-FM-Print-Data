@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
-import { ThemeToggle } from "@/components/ThemeToggle";
 import { LabelByLink } from "@/components/LabelByLink";
 import { LabelPrints } from "@/components/LabelPrints";
+import { SiteTopbar } from "@/components/SiteTopbar";
+import { getSiteLegalConfig } from "@/lib/siteLegal";
 import { FAILURE_DEFINITION } from "@/lib/labeling";
 import { resolveLabelLink } from "@/lib/labelLinks";
 import { personalPrintLinksEnabled } from "@/lib/personalPrintLinks";
@@ -9,10 +10,13 @@ import { personalPrintLinksEnabled } from "@/lib/personalPrintLinks";
 // Depends on the ?t= query string (future email links).
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: "Label my print — MakerLAB // Cornell Tech",
-  description: "Tell the MakerLAB how your print turned out.",
-};
+export function generateMetadata(): Metadata {
+  const c = getSiteLegalConfig();
+  return {
+    title: c.labelPageTitle,
+    description: c.labelPageDescription,
+  };
+}
 
 export default function LabelPage({
   searchParams,
@@ -21,27 +25,12 @@ export default function LabelPage({
 }) {
   const t = typeof searchParams.t === "string" ? searchParams.t : undefined;
   const { linked, problem } = resolveLabelLink(t);
+  const legal = getSiteLegalConfig();
   const personalOn = personalPrintLinksEnabled();
 
   return (
     <>
-      <header className="topbar">
-        <div className="topbar-inner">
-          <div className="brand">
-            <span className="brand-mark" />
-            MAKERLAB <span className="brand-dim">{"// CORNELL TECH"}</span>
-          </div>
-          <nav className="nav">
-            <a href="/">Printers</a>
-            <a href="/#submit">Submit</a>
-            <a href="/label" className="active">Label</a>
-            <a href="/my-prints/request">My prints</a>
-          </nav>
-          <div className="topbar-right">
-            <ThemeToggle />
-          </div>
-        </div>
-      </header>
+      <SiteTopbar config={legal} active="label" />
 
       <main className="page">
         <section className="hero">
@@ -71,11 +60,6 @@ export default function LabelPage({
             <LabelPrints personalLinksEnabled={personalOn} />
           )}
         </section>
-
-        <footer className="footer">
-          <span>Cornell Tech MakerLAB</span>
-          <span>Bambu Farm Dashboard</span>
-        </footer>
       </main>
     </>
   );
