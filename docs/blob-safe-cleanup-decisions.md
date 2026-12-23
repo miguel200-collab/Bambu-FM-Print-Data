@@ -54,6 +54,22 @@ independently (up to N each).
 
 **Why:** Safer first production run after deploy (recommend `--limit 5` initially).
 
+## 2026-12-23 — Incomplete Blob list
+
+**Decision:** When `BlobListResult.complete` is false, print `INCOMPLETE LIST` and exit
+nonzero; skip `--apply` and `--archive-missing` destructive work (dry-run still prints
+the partial plan but exits 1).
+
+**Why:** Partial listing must not look like a full audit or trigger deletes.
+
+## 2026-12-23 — Verified delete hook
+
+**Decision:** `FileWatcher(delete_blob_safely_hook=...)` plus `make_verified_blob_delete()`
+for `--archive-missing`; post-download verify must pass or the run reports needs-review.
+
+**Why:** Tests exercise the real watcher with only download/HTTP faked; no private-method
+monkeypatch.
+
 ## 2026-12-23 — Log masking
 
 **Decision:** Student NetIDs are masked in CLI output and station/cleanup logs via
