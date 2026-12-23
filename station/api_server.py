@@ -32,14 +32,22 @@ import hmac
 import logging
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, field_validator
 
 import database as db
 from mqtt_listener import PrinterMonitor
+from station.archive_download import (
+    download_signing_key,
+    resolve_archive_path,
+    sign_download_token,
+    verify_download_token,
+)
 from station.blob_urls import validate_blob_https_url
 from station.camera import fetch_snapshot
 from station.label_tokens import is_upload_label_token
@@ -90,11 +98,22 @@ class LabelPayload(BaseModel):
     """Body POSTed by the Vercel site when a student labels a print."""
     job_id: str
     outcome: Literal["succeeded", "failed"]
-    source: Literal["web", "email"] = "web"
+    source: Literal["web", "email", "personal"] = "web"
     # Required for source="web": NetID ownership plus the per-upload token held
-    # only by the uploader's browser (from the upload flow). Email links use ?t=.
+    # only by the uploader's browser (from the upload flow). Email / personal links
+    # skip label_token.
     netid: Optional[str] = None
     label_token: Optional[str] = None
+
+
+class UploaderPrintsPayload(BaseModel):
+    netid: str
+    label_tokens: list[str] = []
+
+
+class DownloadTokenPayload(BaseModel):
+    netid: str
+    job_id: str
 
 
 def _key_ok(provided: str, secret: str) -> bool:
@@ -107,10 +126,15 @@ def create_app(
     watcher: Optional[object] = None,
     webhook_secret: Optional[str] = None,
     email_labels_enabled: bool = False,
+    inbox_dir: Optional[Path] = None,
+    download_token_ttl_s: int = 300,
     now_fn: Optional[Callable[[], datetime]] = None,
 ) -> FastAPI:
     app = FastAPI(title="Bambu Farm Manager — Station API", version="1.0")
     now = now_fn or (lambda: datetime.now(timezone.utc))
+    inbox = Path(inbox_dir) if inbox_dir else None
+    dl_ttl = max(60, min(int(download_token_ttl_s or 300), 3600))
+    dl_key = download_signing_key(webhook_secret) if webhook_secret else None
 
     # The Vercel site lives on a different origin, so CORS is required for the
     # browser to call this API directly. Lock it down to the known site origin
@@ -180,18 +204,11 @@ def create_app(
         watcher.enqueue_blob(blob)  # type: ignore[attr-defined]
         return {"ok": True, "enqueued": payload.pathname}
 
-    @app.get("/api/my-prints")
-    def my_prints(request: Request, netid: str = "") -> dict:
-        """A student's recently ended prints, for the "Label my print" page."""
-        require_key(request)
-        key = normalize_netid(netid)
-        if not key:
-            raise HTTPException(status_code=400, detail="netid is required")
-
+    def _public_print_rows(prints: list[dict]) -> list[dict]:
         names = {m.serial: m.name for m in get_monitors()}
-        prints = db.list_jobs_for_netid(key, days=db.LABEL_WINDOW_DAYS, now=now())
         public_prints = []
         for p in prints:
+            archived = bool(db.archive_for_job(p["job_id"]))
             public_prints.append({
                 "job_id": p["job_id"],
                 "filename": public_job_display_name(p.get("filename")),
@@ -202,8 +219,95 @@ def create_app(
                 "user_label": p["user_label"],
                 "label_source": p["label_source"],
                 "match_confidence": p["match_confidence"],
+                "downloadable": archived,
             })
-        return {"netid": key, "window_days": db.LABEL_WINDOW_DAYS, "prints": public_prints}
+        return public_prints
+
+    @app.get("/api/my-prints")
+    def my_prints(request: Request, netid: str = "") -> dict:
+        """A student's recently ended prints (Vercel server only)."""
+        require_key(request)
+        key = normalize_netid(netid)
+        if not key:
+            raise HTTPException(status_code=400, detail="netid is required")
+
+        prints = db.list_jobs_for_netid(key, days=db.LABEL_WINDOW_DAYS, now=now())
+        return {
+            "netid": key,
+            "window_days": db.LABEL_WINDOW_DAYS,
+            "prints": _public_print_rows(prints),
+        }
+
+    @app.post("/api/uploader-prints")
+    def uploader_prints(payload: UploaderPrintsPayload, request: Request) -> dict:
+        """Prints this browser may label: rows where a provided label_token matches."""
+        require_key(request)
+        key = normalize_netid(payload.netid)
+        if not key:
+            raise HTTPException(status_code=400, detail="netid is required")
+        tokens = [t for t in payload.label_tokens if is_upload_label_token(t)]
+        prints = db.list_jobs_for_netid_with_label_tokens(
+            key, tokens, days=db.LABEL_WINDOW_DAYS, now=now(),
+        )
+        return {
+            "netid": key,
+            "window_days": db.LABEL_WINDOW_DAYS,
+            "prints": _public_print_rows(prints),
+        }
+
+    @app.post("/api/archive-download-token")
+    def archive_download_token(payload: DownloadTokenPayload, request: Request) -> dict:
+        """Mint a short-lived download token for one archived file (server-only)."""
+        require_key(request)
+        if dl_key is None or inbox is None:
+            raise HTTPException(status_code=503, detail="downloads are not configured")
+        key = normalize_netid(payload.netid)
+        if not key:
+            raise HTTPException(status_code=400, detail="netid is required")
+        located = db.archive_for_job(payload.job_id)
+        if located is None:
+            raise HTTPException(status_code=404, detail="no archived file for that print")
+        netid, archive_rel = located
+        if netid != key:
+            raise HTTPException(status_code=403, detail="that print is not yours")
+        try:
+            path = resolve_archive_path(inbox, netid, archive_rel)
+        except ValueError as exc:
+            log.warning("Archive path rejected for job %s: %s", payload.job_id, exc)
+            raise HTTPException(status_code=500, detail="archive path invalid") from exc
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="file not found on station")
+        exp = int(now().timestamp()) + dl_ttl
+        token = sign_download_token(
+            signing_key=dl_key, job_id=payload.job_id, netid=netid, exp=exp,
+        )
+        return {"token": token, "exp": exp, "filename": path.name}
+
+    @app.get("/api/archive-download")
+    def archive_download(d: str = "") -> Response:
+        """Serve one archived file when ``d`` is a valid short-lived download token."""
+        if dl_key is None or inbox is None:
+            raise HTTPException(status_code=503, detail="downloads are not configured")
+        if not d:
+            raise HTTPException(status_code=400, detail="token is required")
+        claims, problem = verify_download_token(d, dl_key, int(now().timestamp()))
+        if claims is None:
+            status = 410 if problem == "expired" else 403 if problem == "bad-signature" else 400
+            raise HTTPException(status_code=status, detail="download link is not valid")
+        located = db.archive_for_job(claims["job_id"])
+        if located is None:
+            raise HTTPException(status_code=404, detail="unknown print")
+        netid, archive_rel = located
+        if netid != claims["netid"]:
+            raise HTTPException(status_code=403, detail="download link is not valid")
+        try:
+            path = resolve_archive_path(inbox, netid, archive_rel)
+        except ValueError as exc:
+            log.warning("Archive download path rejected for job %s: %s", claims["job_id"], exc)
+            raise HTTPException(status_code=403, detail="download link is not valid") from exc
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="file not found on station")
+        return FileResponse(path, filename=path.name, media_type="application/octet-stream")
 
     @app.post("/api/label-webhook")
     def label_webhook(payload: LabelPayload, request: Request) -> dict:
@@ -238,6 +342,12 @@ def create_app(
             if match.upload is None or normalize_netid(match.student_name) != claimed:
                 # Also covers printer-initiated jobs and prints with no matching
                 # submission: only the student who uploaded a file may label it.
+                raise HTTPException(status_code=403, detail="that print is not yours")
+        elif payload.source == "personal":
+            claimed = normalize_netid(payload.netid)
+            if not claimed:
+                raise HTTPException(status_code=400, detail="netid is required")
+            if match.upload is None or normalize_netid(match.student_name) != claimed:
                 raise HTTPException(status_code=403, detail="that print is not yours")
         elif match.upload is None:
             raise HTTPException(status_code=404, detail="no submission matches that print")

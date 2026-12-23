@@ -68,6 +68,12 @@ export function labelTokenForPrint(print: MyPrint): string | null {
   return null;
 }
 
+/** All label tokens stored in this browser (deduplicated). */
+export function allUploadLabelTokens(): string[] {
+  const store = readStore();
+  return [...new Set(Object.values(store).filter((v): v is string => Boolean(v)))];
+}
+
 export function __resetLabelTokenStoreForTests(): void {
   writeStore({});
 }
