@@ -94,10 +94,6 @@ export default async function Page() {
           </p>
         </section>
 
-        <footer className="footer">
-          <span>Cornell Tech MakerLAB</span>
-          <span>Bambu Farm Dashboard</span>
-        </footer>
       </main>
 
       <a className="fab" href="#submit" aria-label="Submit a print" title="Submit a print">

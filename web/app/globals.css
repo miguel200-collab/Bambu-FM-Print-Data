@@ -575,6 +575,86 @@ progress {
   text-transform: uppercase;
   color: var(--text-muted);
 }
+.site-footer {
+  margin-top: 0;
+  max-width: 1240px;
+  margin-left: auto;
+  margin-right: auto;
+  padding: 1.25rem 1.25rem 2rem;
+}
+.footer-inner {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.footer-nav {
+  display: flex;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.footer-nav a {
+  color: var(--text-muted);
+  text-decoration: none;
+}
+.footer-nav a:hover {
+  color: var(--accent);
+}
+
+.brand-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+/* ---------- Legal pages ---------- */
+.legal-page {
+  padding-top: 1.5rem;
+  max-width: 42rem;
+}
+.legal-title {
+  font-size: 1.75rem;
+  margin: 0 0 0.35rem;
+  letter-spacing: 0.04em;
+}
+.legal-updated {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  margin: 0 0 1.75rem;
+}
+.legal-section {
+  margin-bottom: 1.25rem;
+}
+.legal-section h2 {
+  font-size: 0.95rem;
+  margin: 0 0 0.4rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.legal-section p {
+  margin: 0;
+  line-height: 1.55;
+  font-size: 0.92rem;
+}
+.legal-credit {
+  margin-top: 2rem;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.upload-notice {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+.upload-notice a {
+  color: var(--text-muted);
+  text-decoration: underline;
+}
 
 /* ---------- Floating action button ---------- */
 .fab {

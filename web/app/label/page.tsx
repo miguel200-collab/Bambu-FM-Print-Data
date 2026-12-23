@@ -69,10 +69,6 @@ export default function LabelPage({
           )}
         </section>
 
-        <footer className="footer">
-          <span>Cornell Tech MakerLAB</span>
-          <span>Bambu Farm Dashboard</span>
-        </footer>
       </main>
     </>
   );

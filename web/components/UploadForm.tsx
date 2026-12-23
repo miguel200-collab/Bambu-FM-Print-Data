@@ -124,6 +124,11 @@ export function UploadForm({ printers }: Props) {
         {busy ? "Submitting…" : "Submit print"}
       </button>
 
+      <p className="upload-notice">
+        By uploading, you agree your print data may be used for MakerLAB research. See{" "}
+        <a href="/privacy">Privacy</a> and <a href="/terms">Terms</a>.
+      </p>
+
       {progress !== null && (
         <div className="form-msg" aria-live="polite">
           Uploading… {progress}%
