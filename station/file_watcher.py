@@ -400,6 +400,7 @@ class FileWatcher:
             received_at=received_at,
             upload_status="pending",
             blob_url=blob.get("url"),
+            label_token=blob.get("label_token"),
         )
 
         try:

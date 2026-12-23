@@ -351,12 +351,13 @@ def create_upload(
     upload_status: str = "pending",
     era: Optional[int] = None,
     blob_url: Optional[str] = None,
+    label_token: Optional[str] = None,
 ) -> None:
     """Insert a row for a file the station just pulled from Vercel Blob.
 
     ``era`` defaults to the current era; the backfill passes 1 explicitly.
     """
-    label_token = _new_label_token()
+    token = label_token if label_token else _new_label_token()
     sql = """
         INSERT OR IGNORE INTO uploads
             (upload_id, blob_key, student_name, original_filename,
@@ -368,7 +369,7 @@ def create_upload(
         conn.execute(sql, (
             upload_id, blob_key, student_name, original_filename,
             renamed_filename, target_printer, upload_status, received_at,
-            _current_era if era is None else era, blob_url, label_token,
+            _current_era if era is None else era, blob_url, token,
         ))
     log.info("Upload recorded: %s  blob=%s  file=%s", upload_id, blob_key, renamed_filename)
 
@@ -566,9 +567,6 @@ def list_jobs_for_netid(
         )
         if match.upload is None or normalize_netid(match.student_name) != key:
             continue
-        token = match.upload["label_token"]
-        if not token:
-            token = ensure_label_token(match.upload["upload_id"])
         out.append({
             "job_id": job["job_id"],
             "subtask_name": job["subtask_name"],
@@ -580,7 +578,6 @@ def list_jobs_for_netid(
             "user_label": job["user_label"],
             "label_source": job["label_source"],
             "match_confidence": match.confidence,
-            "label_token": token,
         })
     return out
 
@@ -616,10 +613,12 @@ def verify_label_token(job_id: str, token: str) -> bool:
         return False
     expected = match.upload["label_token"]
     if not expected:
-        expected = ensure_label_token(match.upload["upload_id"])
-    if not expected:
         return False
-    return hmac.compare_digest(token, str(expected))
+    a = token.encode("utf-8")
+    b = str(expected).encode("utf-8")
+    if len(a) != len(b):
+        return False
+    return hmac.compare_digest(a, b)
 
 
 # ---------------------------------------------------------------------------

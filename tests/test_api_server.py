@@ -108,6 +108,16 @@ def test_blob_webhook_requires_key_and_enqueues():
     assert watcher.blobs == [{"pathname": body["pathname"], "url": BLOB, "downloadUrl": BLOB_DL}]
 
 
+def test_blob_webhook_forwards_label_token_to_watcher():
+    watcher = FakeWatcher()
+    c = make_client(watcher=watcher)
+    token = "test-upload-label-token-value-32chars-ok"
+    body = {"pathname": "incoming/a__any__f.gcode.3mf", "url": BLOB, "label_token": token}
+    r = c.post("/api/blob-webhook", json=body, headers=KEY)
+    assert r.status_code == 200
+    assert watcher.blobs[0].get("label_token") == token
+
+
 def test_blob_webhook_rejects_malformed_body():
     watcher = FakeWatcher()
     c = make_client(watcher=watcher)
@@ -170,6 +180,14 @@ def test_my_prints_requires_netid(seeded):
     assert c.get("/api/my-prints?netid=%20%20", headers=KEY).status_code == 400
 
 
+def test_my_prints_never_returns_label_token(seeded):
+    c = make_client()
+    body = c.get("/api/my-prints?netid=ab123", headers=KEY).json()
+    assert body["prints"]
+    assert "label_token" not in body["prints"][0]
+    assert "label_token" not in str(body)
+
+
 def test_my_prints_returns_only_the_students_prints_with_printer_name(seeded):
     c = make_client()
     r = c.get("/api/my-prints?netid=AB123", headers=KEY)
@@ -179,15 +197,15 @@ def test_my_prints_returns_only_the_students_prints_with_printer_name(seeded):
     assert body["window_days"] == 14
     assert [p["job_id"] for p in body["prints"]] == ["job-1"]
     assert body["prints"][0]["printer_name"] == "The Allee"
-    assert body["prints"][0]["label_token"]
+    assert "label_token" not in body["prints"][0]
     assert "printer_serial" not in body["prints"][0]
     assert c.get("/api/my-prints?netid=someone-else", headers=KEY).json()["prints"] == []
 
 
 # --------------------------------------------------------------------------- label webhook
 
-def _label_token(c) -> str:
-    return c.get("/api/my-prints?netid=ab123", headers=KEY).json()["prints"][0]["label_token"]
+def _label_token(_c) -> str:
+    return db.ensure_label_token("u1")
 
 
 def label(c, **over):

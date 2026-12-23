@@ -42,6 +42,7 @@ import database as db
 from mqtt_listener import PrinterMonitor
 from station.blob_urls import validate_blob_https_url
 from station.camera import fetch_snapshot
+from station.label_tokens import is_upload_label_token
 from station.matching import normalize_netid, parse_ts, public_job_display_name
 from station.public_api import public_printer_snapshot
 
@@ -60,6 +61,8 @@ class BlobWebhookPayload(BaseModel):
     # Signed URL for a private store (the canonical `url` is not fetchable without
     # auth). Optional — absent for public stores / older payloads.
     downloadUrl: Optional[str] = None
+    # Set by the Vercel upload route (never logged or returned from my-prints).
+    label_token: Optional[str] = None
 
     @field_validator("url")
     @classmethod
@@ -73,15 +76,23 @@ class BlobWebhookPayload(BaseModel):
             return None
         return validate_blob_https_url(value)
 
+    @field_validator("label_token")
+    @classmethod
+    def _validate_label_token(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        if not is_upload_label_token(value):
+            raise ValueError("invalid label token")
+        return value
+
 
 class LabelPayload(BaseModel):
     """Body POSTed by the Vercel site when a student labels a print."""
     job_id: str
     outcome: Literal["succeeded", "failed"]
     source: Literal["web", "email"] = "web"
-    # Required for source="web": the NetID typed on the label page, which must
-    # own the print, plus the per-upload label token returned from /api/my-prints.
-    # (Email links are authenticated by their signed URL token instead.)
+    # Required for source="web": NetID ownership plus the per-upload token held
+    # only by the uploader's browser (from the upload flow). Email links use ?t=.
     netid: Optional[str] = None
     label_token: Optional[str] = None
 
@@ -164,6 +175,8 @@ def create_app(
         blob = {"pathname": payload.pathname, "url": payload.url}
         if payload.downloadUrl:
             blob["downloadUrl"] = payload.downloadUrl
+        if payload.label_token:
+            blob["label_token"] = payload.label_token
         watcher.enqueue_blob(blob)  # type: ignore[attr-defined]
         return {"ok": True, "enqueued": payload.pathname}
 
@@ -189,7 +202,6 @@ def create_app(
                 "user_label": p["user_label"],
                 "label_source": p["label_source"],
                 "match_confidence": p["match_confidence"],
-                "label_token": p["label_token"],
             })
         return {"netid": key, "window_days": db.LABEL_WINDOW_DAYS, "prints": public_prints}
 

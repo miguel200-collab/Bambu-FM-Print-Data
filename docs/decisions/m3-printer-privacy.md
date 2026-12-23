@@ -22,20 +22,21 @@ Station-side camera proxy still resolves printers by serial on `GET /api/printer
 
 **Tradeoff:** Old queued blobs with serial in the pathname still work; new uploads use slug only.
 
-## 2026-12-23 — `/label` gating (web vs email)
+## 2026-12-23 — `/label` gating (uploader-only token)
 
-**Problem:** Anyone who knew a NetID + job UUID could POST `/api/label` after seeing a NetID on the dashboard.
+**Problem:** Returning `label_token` from NetID-only `GET /api/my-prints` let anyone who knew a NetID fetch tokens and label prints.
 
-**Decision:** Each `uploads` row gets a `label_token` (`secrets.token_urlsafe(32)`), backfilled on migration. Flow:
+**Decision:**
 
-1. Student enters NetID → `GET /api/my-prints` (still NetID-only; known v1 limitation) returns prints **with** `label_token` per row.
-2. `POST /api/label` requires `label_token` + `netid` + `job_id` + `outcome`. Station verifies token against the matched upload, then NetID ownership.
+1. **Mint** at upload time: `POST /api/upload/label-token` (browser) + the same token in upload `clientPayload` / Vercel `tokenPayload` → `POST /api/blob-webhook` → `uploads.label_token` on the station. Tokens are never logged.
+2. **Browser storage:** `web/lib/labelTokenStorage.ts` saves the token in `localStorage` keyed by expected print/subtask names for that submission.
+3. **`GET /api/my-prints`:** Lists prints only — **no `label_token`** (station + Vercel proxy strips it defensively).
+4. **`POST /api/label` (web):** Requires `label_token` from localStorage; station checks with `hmac.compare_digest` (length-checked). NetID ownership check unchanged.
+5. **Email path:** Signed `?t=` (`LABEL_LINK_SECRET`) → `source=email` — unchanged.
 
-**Email flow (future / `EMAIL_LABELING_ENABLED`):** Unchanged — signed `?t=` token on `/label` → `POST /api/label` with `source=email` (no per-upload token). `LABEL_LINK_SECRET` links are independent of `label_token`.
+**What is still not protected:** Knowing a NetID still **lists** recent prints on `/api/my-prints` but **cannot label** them without the uploader token or email link.
 
-**Already-sent emails:** None in production (`labels.email_enabled` false). When email is enabled later, links signed with `LABEL_LINK_SECRET` continue to work; they do not use `label_token`.
-
-**What is still not protected:** Guessing or knowing a NetID still lists recent prints via `/api/my-prints`. Mitigation for that is out of M3; removing NetIDs from the public dashboard blocks the casual "read NetID off printer card" attack.
+**Pre-deploy / other-device prints:** Rows backfilled with `label_token` in SQLite are not in any browser; web labeling is unavailable — use the email link path when `EMAIL_LABELING_ENABLED` is on, or resubmit from the same browser after deploy.
 
 ## 2026-12-23 — M4 CORS
 

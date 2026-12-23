@@ -64,10 +64,13 @@ describe("/api/upload — onUploadCompleted notifies the station", () => {
     vi.unstubAllGlobals();
   });
 
+  const LABEL_TOKEN = "test-upload-label-token-value-32chars-ok";
+
   async function complete() {
     await post("incoming/ab123__any__bracket.gcode.3mf"); // populates captured.opts
     await captured.opts.onUploadCompleted({
       blob: { pathname: "incoming/ab123__any__bracket.gcode.3mf", url: "https://blob/x", downloadUrl: "https://blob/x?dl" },
+      tokenPayload: JSON.stringify({ label_token: LABEL_TOKEN }),
     });
   }
 
@@ -82,7 +85,14 @@ describe("/api/upload — onUploadCompleted notifies the station", () => {
       pathname: "incoming/ab123__any__bracket.gcode.3mf",
       url: "https://blob/x",
       downloadUrl: "https://blob/x?dl",
+      label_token: LABEL_TOKEN,
     });
+  });
+
+  it("returns label_token when minting a client upload token", async () => {
+    const res = await post("incoming/ab123__any__bracket.gcode.3mf");
+    const body = await res.json();
+    expect(body.label_token).toMatch(/^[A-Za-z0-9_-]{32,}$/);
   });
 
   it("never fails the student's upload when the laptop is unreachable", async () => {

@@ -47,8 +47,6 @@ export interface MyPrint {
   user_label: number | null; // 0 = succeeded, 1 = failed, null = not labeled yet
   label_source: string | null;
   match_confidence: string;
-  /** Required to POST /api/label after loading this list (not guessable from NetID alone). */
-  label_token: string;
 }
 
 export interface MyPrintsResponse {

@@ -7,6 +7,7 @@ import {
   type MyPrintsResponse,
   type Outcome,
 } from "@/lib/labeling";
+import { labelTokenForPrint } from "@/lib/labelTokenStorage";
 
 const STORAGE_KEY = "labelNetId";
 
@@ -71,6 +72,17 @@ export function LabelPrints() {
   }
 
   async function label(job: MyPrint, outcome: Outcome) {
+    const labelToken = labelTokenForPrint(job);
+    if (!labelToken) {
+      setRowMsg((m) => ({
+        ...m,
+        [job.job_id]: {
+          kind: "err",
+          msg: "This device did not submit that file. Use the email link or submit from this browser, then try again.",
+        },
+      }));
+      return;
+    }
     setSaving(job.job_id);
     setRowMsg((m) => ({ ...m, [job.job_id]: { kind: "ok", msg: "" } }));
     try {
@@ -81,7 +93,7 @@ export function LabelPrints() {
           netid: netid.trim(),
           job_id: job.job_id,
           outcome,
-          label_token: job.label_token,
+          label_token: labelToken,
         }),
       });
       const data = (await res.json()) as { error?: string; label?: number };
@@ -144,6 +156,7 @@ export function LabelPrints() {
           {prints.map((p) => {
             const current = outcomeFromLabel(p.user_label);
             const msg = rowMsg[p.job_id];
+            const canLabel = Boolean(labelTokenForPrint(p));
             return (
               <li key={p.job_id} className="print-row">
                 <div className="print-meta">
@@ -156,12 +169,17 @@ export function LabelPrints() {
                       You labeled this: {current === "failed" ? "failed" : "succeeded"}
                     </div>
                   )}
+                  {!canLabel && !current && (
+                    <div className="print-sub">
+                      Submit prints from this browser to label here, or use an email link when available.
+                    </div>
+                  )}
                 </div>
                 <div className="print-actions">
                   <button
                     type="button"
                     className="btn ok"
-                    disabled={saving === p.job_id}
+                    disabled={saving === p.job_id || !canLabel}
                     onClick={() => label(p, "succeeded")}
                   >
                     Print succeeded
@@ -169,7 +187,7 @@ export function LabelPrints() {
                   <button
                     type="button"
                     className="btn ghost"
-                    disabled={saving === p.job_id}
+                    disabled={saving === p.job_id || !canLabel}
                     onClick={() => label(p, "failed")}
                   >
                     Print failed
