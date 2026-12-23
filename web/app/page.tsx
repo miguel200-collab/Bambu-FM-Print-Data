@@ -18,6 +18,7 @@ export default function Page() {
             <a href="#printers" className="active">Printers</a>
             <a href="#submit">Submit</a>
             <a href="/label">Label</a>
+            <a href="/my-prints/request">My prints</a>
             <a href="#about">About</a>
           </nav>
           <div className="topbar-right">
