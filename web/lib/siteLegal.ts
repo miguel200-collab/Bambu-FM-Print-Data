@@ -176,3 +176,17 @@ export function buildRootMetadata(env: EnvSource = process.env): Metadata {
     description: c.documentDescription,
   };
 }
+
+export function invalidStudentIdMessage(config: SiteLegalConfig): string {
+  return `Enter a valid ${config.studentIdLabel}.`;
+}
+
+/** Neutral copy for POST /api/request-personal-link (also used as a client fallback). */
+export function buildRequestLinkNeutralMessage(config: SiteLegalConfig): string {
+  const local = config.studentIdLabel.toLowerCase();
+  return (
+    `If that ${config.studentIdLabel} has prints in our system, we sent a sign-in link to your ` +
+    `${local}@${config.printFinishedEmailDomain} address when email delivery is configured. ` +
+    `Check your inbox and spam folder. You can request a new link at any time.`
+  );
+}

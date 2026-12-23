@@ -98,7 +98,8 @@ export function LegalPrivacyContent({ config }: { config: SiteLegalConfig }) {
         We do not share it outside {rulesOrg} except with service providers needed to run the site
         (for example {config.blobHostingProviderName} for hosting and blob upload,{" "}
         {config.backupSyncProviderNames} for off-laptop backups, and {config.optionalEmailProviderName}{" "}
-        if optional print-finished email is enabled).
+        when the lab sends email — including personal print-history links and, if enabled,
+        print-finished reminders).
       </p>
 
       <h2>Deletion</h2>

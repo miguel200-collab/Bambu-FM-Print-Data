@@ -2,17 +2,21 @@
 // Always returns the same neutral message (no oracle for whether the NetID exists).
 
 import { NextResponse } from "next/server";
-import { isCornellNetId } from "@/lib/cornellNetid";
+import { isStudentNetId } from "@/lib/cornellNetid";
 import { buildPersonalPrintLinkEmail, sendViaResend } from "@/lib/email";
 import {
   buildPersonalPrintsUrl,
   personalPrintLinkSecret,
   personalPrintLinksEnabled,
   personalPrintLinkTtlSeconds,
-  REQUEST_LINK_NEUTRAL_MESSAGE,
   signPersonalPrintToken,
 } from "@/lib/personalPrintLinks";
 import { clientIp, consumeRateLimit, type RateLimitStore } from "@/lib/simpleRateLimit";
+import {
+  buildRequestLinkNeutralMessage,
+  getSiteLegalConfig,
+  invalidStudentIdMessage,
+} from "@/lib/siteLegal";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -26,9 +30,9 @@ const IP_LIMIT = 30;
 const netidBuckets: RateLimitStore = new Map();
 const ipBuckets: RateLimitStore = new Map();
 
-const neutral = () => NextResponse.json({ message: REQUEST_LINK_NEUTRAL_MESSAGE });
-
 export async function POST(req: Request) {
+  const legal = getSiteLegalConfig();
+
   if (!personalPrintLinksEnabled()) {
     return NextResponse.json({ error: "Personal print links are not enabled." }, { status: 501 });
   }
@@ -41,9 +45,12 @@ export async function POST(req: Request) {
   }
 
   const netid = typeof body.netid === "string" ? body.netid.trim().toLowerCase() : "";
-  if (!isCornellNetId(netid)) {
-    return NextResponse.json({ error: "Enter a valid Cornell NetID." }, { status: 400 });
+  if (!isStudentNetId(netid)) {
+    return NextResponse.json({ error: invalidStudentIdMessage(legal) }, { status: 400 });
   }
+
+  const neutral = () =>
+    NextResponse.json({ message: buildRequestLinkNeutralMessage(legal) });
 
   const ip = clientIp(req);
   if (
@@ -67,7 +74,7 @@ export async function POST(req: Request) {
   const from = process.env.EMAIL_FROM;
   if (apiKey && from) {
     const email = buildPersonalPrintLinkEmail({ link, days: ttlDays });
-    const to = `${netid}@${process.env.EMAIL_DOMAIN || "cornell.edu"}`;
+    const to = `${netid}@${legal.printFinishedEmailDomain}`;
     try {
       await sendViaResend({ apiKey, from, to, ...email });
     } catch {
