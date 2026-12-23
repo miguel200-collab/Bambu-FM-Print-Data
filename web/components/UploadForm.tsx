@@ -10,11 +10,17 @@ import {
   isAllowedFilename,
 } from "@/lib/blob";
 
+export type UploadLegalNotice = {
+  showUploadResearchNotice: boolean;
+  labShortName: string;
+};
+
 interface Props {
   printers: PrinterSnapshot[];
+  uploadLegal?: UploadLegalNotice;
 }
 
-export function UploadForm({ printers }: Props) {
+export function UploadForm({ printers, uploadLegal }: Props) {
   const [name, setName] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [target, setTarget] = useState("any");
@@ -119,6 +125,13 @@ export function UploadForm({ printers }: Props) {
         />
         <span className="hint">{EXPORT_HINT}</span>
       </div>
+
+      {uploadLegal?.showUploadResearchNotice ? (
+        <p className="upload-notice">
+          By uploading, you agree your print data may be used for {uploadLegal.labShortName} research
+          — see <a href="/privacy">Privacy</a> and <a href="/terms">Terms</a>.
+        </p>
+      ) : null}
 
       <button className="btn" type="submit" disabled={busy}>
         {busy ? "Submitting…" : "Submit print"}

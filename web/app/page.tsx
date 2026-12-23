@@ -2,6 +2,8 @@ import { UploadForm } from "@/components/UploadForm";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { PrinterGrid } from "@/components/PrinterGrid";
 import { ConnectionPill } from "@/components/ConnectionPill";
+import { SiteFooter } from "@/components/SiteFooter";
+import { getSiteLegalConfig } from "@/lib/siteLegal";
 import { fetchPrinters, type PrinterSnapshot } from "@/lib/station";
 
 export const dynamic = "force-dynamic";
@@ -17,6 +19,7 @@ async function loadPrinters(): Promise<PrinterSnapshot[]> {
 
 export default async function Page() {
   const printers = await loadPrinters();
+  const legal = getSiteLegalConfig();
 
   return (
     <>
@@ -76,7 +79,13 @@ export default async function Page() {
             download it and archive it to the lab inbox — open Bambu Farm
             Manager on the laptop and upload it to a printer from there.
           </p>
-          <UploadForm printers={printers} />
+          <UploadForm
+            printers={printers}
+            uploadLegal={{
+              showUploadResearchNotice: legal.showUploadResearchNotice,
+              labShortName: legal.labShortName,
+            }}
+          />
         </section>
 
         <section id="about" className="section">
@@ -94,10 +103,7 @@ export default async function Page() {
           </p>
         </section>
 
-        <footer className="footer">
-          <span>Cornell Tech MakerLAB</span>
-          <span>Bambu Farm Dashboard</span>
-        </footer>
+        <SiteFooter />
       </main>
 
       <a className="fab" href="#submit" aria-label="Submit a print" title="Submit a print">

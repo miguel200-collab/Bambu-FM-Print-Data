@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { LabelByLink } from "@/components/LabelByLink";
 import { LabelPrints } from "@/components/LabelPrints";
+import { SiteFooter } from "@/components/SiteFooter";
 import { FAILURE_DEFINITION } from "@/lib/labeling";
 import { resolveLabelLink } from "@/lib/labelLinks";
 
@@ -69,10 +70,7 @@ export default function LabelPage({
           )}
         </section>
 
-        <footer className="footer">
-          <span>Cornell Tech MakerLAB</span>
-          <span>Bambu Farm Dashboard</span>
-        </footer>
+        <SiteFooter />
       </main>
     </>
   );

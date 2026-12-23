@@ -87,3 +87,18 @@ section in `../README.md`).
   `lib/printerImages.ts` from the printer name/model. Live camera frames
   (`/api/printer/<serial>/camera`) are no longer requested — the printers'
   cameras return HTTP 502 and the 2 s refresh is unused.
+
+## Privacy, terms, and site legal text
+
+`/privacy` and `/terms` are generic templates. Org-specific names, contact email,
+institution privacy URL, accessibility URL, the upload research notice toggle,
+last-updated date, and student ID label all come from **`lib/siteLegal.ts`**.
+
+- **Fork / another lab:** edit `DEFAULT_SITE_LEGAL` in that file (one place).
+- **This deployment on Vercel:** optional `SITE_*` environment variables override
+  the file defaults (see commented examples in `.env.example`). Empty
+  `SITE_INSTITUTION_PRIVACY_URL` or `SITE_ACCESSIBILITY_URL` hides those links.
+
+The site footer, legal pages, and upload notice read the resolved config at
+build/render time. Wording credits on the legal pages point at the open Basecamp
+and Automattic policy repos (CC BY / CC BY-SA).
