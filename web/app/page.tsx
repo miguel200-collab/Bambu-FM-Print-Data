@@ -1,8 +1,9 @@
 import { UploadForm } from "@/components/UploadForm";
-import { ThemeToggle } from "@/components/ThemeToggle";
 import { PrinterGrid } from "@/components/PrinterGrid";
 import { ConnectionPill } from "@/components/ConnectionPill";
+import { SiteTopbar } from "@/components/SiteTopbar";
 import { toPublicPrinters, type PublicPrinterSnapshot } from "@/lib/publicPrinters";
+import { getSiteLegalConfig } from "@/lib/siteLegal";
 import { fetchPrinters } from "@/lib/station";
 
 export const dynamic = "force-dynamic";
@@ -18,27 +19,17 @@ async function loadPrinters(): Promise<PublicPrinterSnapshot[]> {
 
 export default async function Page() {
   const printers = await loadPrinters();
+  const legal = getSiteLegalConfig();
 
   return (
     <>
-      <header className="topbar">
-        <div className="topbar-inner">
-          <div className="brand">
-            <span className="brand-mark" />
-            MAKERLAB <span className="brand-dim">{"// CORNELL TECH"}</span>
-          </div>
-          <nav className="nav">
-            <a href="#printers" className="active">Printers</a>
-            <a href="#submit">Submit</a>
-            <a href="/label">Label</a>
-            <a href="/my-prints/request">My prints</a>
-            <a href="#about">About</a>
-          </nav>
-          <div className="topbar-right">
-            <ThemeToggle />
-          </div>
-        </div>
-      </header>
+      <SiteTopbar
+        config={legal}
+        active="printers"
+        printersHref="#printers"
+        submitHref="#submit"
+        showAbout
+      />
 
       <main className="page">
         <div className="subhead">
@@ -53,11 +44,7 @@ export default async function Page() {
           <h1 className="hero-title">
             <span className="plus">+</span>PRINTERS <span className="dim">{"// FARM"}</span>
           </h1>
-          <p className="hero-sub">
-            Live status from the MakerLAB Bambu fleet. Submit a sliced print
-            from home and pick it up from the lab&apos;s upload inbox on the
-            dedicated laptop.
-          </p>
+          <p className="hero-sub">{legal.homeHeroBlurb}</p>
         </section>
 
         <PrinterGrid initialPrinters={printers} />
@@ -78,7 +65,15 @@ export default async function Page() {
             download it and archive it to the lab inbox — open Bambu Farm
             Manager on the laptop and upload it to a printer from there.
           </p>
-          <UploadForm printers={printers} />
+          <UploadForm
+            printers={printers}
+            uploadLegal={{
+              showUploadResearchNotice: legal.showUploadResearchNotice,
+              labShortName: legal.labShortName,
+              studentIdLabel: legal.studentIdLabel,
+              studentIdFieldHint: legal.studentIdFieldHint,
+            }}
+          />
         </section>
 
         <section id="about" className="section">
@@ -89,17 +84,9 @@ export default async function Page() {
             </div>
           </div>
           <p className="hero-sub" style={{ maxWidth: 640 }}>
-            This dashboard is a custom monitor for the Cornell Tech MakerLAB
-            Bambu fleet. It is separate from the official Bambu Farm Manager
-            app that runs on the same laptop. Printer telemetry is read over
-            MQTT; uploads flow through Vercel Blob to the lab&apos;s inbox.
+            {legal.aboutBlurb}
           </p>
         </section>
-
-        <footer className="footer">
-          <span>Cornell Tech MakerLAB</span>
-          <span>Bambu Farm Dashboard</span>
-        </footer>
       </main>
 
       <a className="fab" href="#submit" aria-label="Submit a print" title="Submit a print">
