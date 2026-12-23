@@ -66,7 +66,12 @@ def seeded(tmp_db):
 def test_health_and_printers():
     c = make_client()
     assert c.get("/api/health").json() == {"status": "ok", "printers": 1}
-    assert c.get("/api/printers").json()[0]["serial"] == "SERIAL_A"
+    row = c.get("/api/printers").json()[0]
+    assert row["name"] == "The Allee"
+    assert row["id"] == "the_allee"
+    assert "serial" not in row
+    assert "ip" not in row
+    assert "access_code" not in row
 
 
 def test_camera_404_502_200(monkeypatch):
@@ -85,10 +90,14 @@ def test_camera_404_502_200(monkeypatch):
 
 # --------------------------------------------------------------------------- blob webhook
 
+BLOB = "https://store.public.blob.vercel-storage.com/a"
+BLOB_DL = "https://store.public.blob.vercel-storage.com/a?download=1"
+
+
 def test_blob_webhook_requires_key_and_enqueues():
     watcher = FakeWatcher()
     c = make_client(watcher=watcher)
-    body = {"pathname": "incoming/a__any__f.gcode.3mf", "url": "https://x/y", "downloadUrl": "https://x/z"}
+    body = {"pathname": "incoming/a__any__f.gcode.3mf", "url": BLOB, "downloadUrl": BLOB_DL}
 
     assert c.post("/api/blob-webhook", json=body).status_code == 401
     assert c.post("/api/blob-webhook", json=body, headers={"x-station-key": "wrong"}).status_code == 401
@@ -96,7 +105,17 @@ def test_blob_webhook_requires_key_and_enqueues():
 
     r = c.post("/api/blob-webhook", json=body, headers=KEY)
     assert r.status_code == 200
-    assert watcher.blobs == [{"pathname": body["pathname"], "url": "https://x/y", "downloadUrl": "https://x/z"}]
+    assert watcher.blobs == [{"pathname": body["pathname"], "url": BLOB, "downloadUrl": BLOB_DL}]
+
+
+def test_blob_webhook_forwards_label_token_to_watcher():
+    watcher = FakeWatcher()
+    c = make_client(watcher=watcher)
+    token = "test-upload-label-token-value-32chars-ok"
+    body = {"pathname": "incoming/a__any__f.gcode.3mf", "url": BLOB, "label_token": token}
+    r = c.post("/api/blob-webhook", json=body, headers=KEY)
+    assert r.status_code == 200
+    assert watcher.blobs[0].get("label_token") == token
 
 
 def test_blob_webhook_rejects_malformed_body():
@@ -115,13 +134,28 @@ def test_blob_webhook_rejects_malformed_body():
 
 def test_blob_webhook_503_without_watcher():
     c = make_client(watcher=None)
-    r = c.post("/api/blob-webhook", json={"pathname": "p", "url": "u"}, headers=KEY)
+    r = c.post("/api/blob-webhook", json={"pathname": "p", "url": BLOB}, headers=KEY)
     assert r.status_code == 503
+
+
+def test_blob_webhook_503_without_configured_secret():
+    c = make_client(watcher=FakeWatcher(), secret=None)
+    body = {"pathname": "incoming/a__any__f.gcode.3mf", "url": BLOB}
+    assert c.post("/api/blob-webhook", json=body).status_code == 503
+    assert c.post("/api/blob-webhook", json=body, headers=KEY).status_code == 503
+
+
+def test_blob_webhook_rejects_non_vercel_urls():
+    watcher = FakeWatcher()
+    c = make_client(watcher=watcher)
+    bad = {"pathname": "incoming/a__any__f.gcode.3mf", "url": "https://evil.com/x"}
+    assert c.post("/api/blob-webhook", json=bad, headers=KEY).status_code == 422
+    assert watcher.blobs == []
 
 
 def test_non_ascii_key_is_401_not_500():
     c = make_client(watcher=FakeWatcher())
-    r = c.post("/api/blob-webhook", json={"pathname": "p", "url": "u"},
+    r = c.post("/api/blob-webhook", json={"pathname": "p", "url": BLOB},
                headers={"x-station-key": "caf\u00e9".encode("utf-8")})
     assert r.status_code == 401
 
@@ -146,6 +180,14 @@ def test_my_prints_requires_netid(seeded):
     assert c.get("/api/my-prints?netid=%20%20", headers=KEY).status_code == 400
 
 
+def test_my_prints_never_returns_label_token(seeded):
+    c = make_client()
+    body = c.get("/api/my-prints?netid=ab123", headers=KEY).json()
+    assert body["prints"]
+    assert "label_token" not in body["prints"][0]
+    assert "label_token" not in str(body)
+
+
 def test_my_prints_returns_only_the_students_prints_with_printer_name(seeded):
     c = make_client()
     r = c.get("/api/my-prints?netid=AB123", headers=KEY)
@@ -155,13 +197,25 @@ def test_my_prints_returns_only_the_students_prints_with_printer_name(seeded):
     assert body["window_days"] == 14
     assert [p["job_id"] for p in body["prints"]] == ["job-1"]
     assert body["prints"][0]["printer_name"] == "The Allee"
+    assert "label_token" not in body["prints"][0]
+    assert "printer_serial" not in body["prints"][0]
     assert c.get("/api/my-prints?netid=someone-else", headers=KEY).json()["prints"] == []
 
 
 # --------------------------------------------------------------------------- label webhook
 
+def _label_token(_c) -> str:
+    return db.ensure_label_token("u1")
+
+
 def label(c, **over):
-    body = {"job_id": "job-1", "outcome": "failed", "source": "web", "netid": "ab123"}
+    body = {
+        "job_id": "job-1",
+        "outcome": "failed",
+        "source": "web",
+        "netid": "ab123",
+        "label_token": _label_token(c),
+    }
     body.update(over)
     return c.post("/api/label-webhook", json=body, headers=KEY)
 
@@ -202,6 +256,23 @@ def test_label_web_requires_netid(seeded):
     assert label(make_client(), netid=None).status_code == 400
 
 
+def test_label_web_requires_label_token(seeded):
+    c = make_client()
+    body = {
+        "job_id": "job-1",
+        "outcome": "failed",
+        "source": "web",
+        "netid": "ab123",
+    }
+    assert c.post("/api/label-webhook", json=body, headers=KEY).status_code == 400
+    assert db.get_job("job-1")["user_label"] is None
+
+
+def test_label_rejects_wrong_label_token(seeded):
+    c = make_client()
+    assert label(c, label_token="not-the-real-token").status_code == 403
+
+
 def test_label_unknown_job_404(seeded):
     assert label(make_client(), job_id="nope").status_code == 404
 
@@ -214,8 +285,11 @@ def test_label_unfinished_job_409(seeded):
 def test_label_window_closed_410(seeded):
     # NOW is 1 day after the job ended; move "now" 20 days on.
     app = api_server.create_app(lambda: [], webhook_secret=SECRET, now_fn=lambda: NOW + timedelta(days=20))
-    r = TestClient(app).post("/api/label-webhook", headers=KEY, json={
-        "job_id": "job-1", "outcome": "failed", "source": "web", "netid": "ab123"})
+    c = TestClient(app)
+    token = db.ensure_label_token("u1")
+    r = c.post("/api/label-webhook", headers=KEY, json={
+        "job_id": "job-1", "outcome": "failed", "source": "web", "netid": "ab123",
+        "label_token": token})
     assert r.status_code == 410
     assert db.get_job("job-1")["user_label"] is None
 

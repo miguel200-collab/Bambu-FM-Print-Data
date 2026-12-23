@@ -21,8 +21,10 @@ era set with ``set_current_era`` (main.py reads it from config ``labels.era``);
 it defaults to 1 so nothing is ever counted as "clean" by accident.
 """
 
+import hmac
 import json
 import logging
+import secrets
 import sqlite3
 import uuid
 from collections.abc import Iterable, Iterator, Mapping
@@ -138,9 +140,18 @@ _COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
         "attempt_index": "INTEGER",
         "config_diff": "TEXT",
         "blob_deleted": "INTEGER",
+        "archive_path": "TEXT",
+        "blob_url": "TEXT",
+        "archive_file_size": "INTEGER",
+        "label_token": "TEXT",
     },
     "file_features": dict(CURATED_COLUMNS),
 }
+
+_INDEX_MIGRATIONS: tuple[str, ...] = (
+    "CREATE INDEX IF NOT EXISTS idx_uploads_done_undeleted "
+    "ON uploads(upload_status, blob_deleted)",
+)
 
 # One-off backfills, run ONLY at the moment the column is first added, so they
 # can never overwrite data written later.
@@ -211,6 +222,28 @@ def _migrate(conn: sqlite3.Connection) -> None:
             if backfill:
                 conn.execute(backfill)
                 log.info("Migrated database: backfilled %s.%s", table, col)
+            if table == "uploads" and col == "label_token":
+                _backfill_label_tokens(conn)
+    for ddl in _INDEX_MIGRATIONS:
+        conn.execute(ddl)
+
+
+def _new_label_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def _backfill_label_tokens(conn: sqlite3.Connection) -> None:
+    """Give every upload row an unguessable label token (idempotent)."""
+    rows = conn.execute(
+        "SELECT upload_id FROM uploads WHERE label_token IS NULL OR label_token = ''"
+    ).fetchall()
+    for row in rows:
+        conn.execute(
+            "UPDATE uploads SET label_token = ? WHERE upload_id = ?",
+            (_new_label_token(), row["upload_id"]),
+        )
+    if rows:
+        log.info("Migrated database: backfilled label_token on %d upload(s)", len(rows))
 
 
 def create_job(
@@ -326,22 +359,26 @@ def create_upload(
     received_at: str,
     upload_status: str = "pending",
     era: Optional[int] = None,
+    blob_url: Optional[str] = None,
+    label_token: Optional[str] = None,
 ) -> None:
     """Insert a row for a file the station just pulled from Vercel Blob.
 
     ``era`` defaults to the current era; the backfill passes 1 explicitly.
     """
+    token = label_token if label_token else _new_label_token()
     sql = """
         INSERT OR IGNORE INTO uploads
             (upload_id, blob_key, student_name, original_filename,
-             renamed_filename, target_printer, upload_status, received_at, era)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             renamed_filename, target_printer, upload_status, received_at, era,
+             blob_url, label_token)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """
     with _connect() as conn:
         conn.execute(sql, (
             upload_id, blob_key, student_name, original_filename,
             renamed_filename, target_printer, upload_status, received_at,
-            _current_era if era is None else era,
+            _current_era if era is None else era, blob_url, token,
         ))
     log.info("Upload recorded: %s  blob=%s  file=%s", upload_id, blob_key, renamed_filename)
 
@@ -385,6 +422,79 @@ def set_blob_deleted(upload_id: str, deleted: bool) -> None:
         )
 
 
+def set_upload_archive(
+    upload_id: str,
+    archive_path: str,
+    file_sha256: str,
+    archive_file_size: int,
+    *,
+    renamed_filename: Optional[str] = None,
+) -> None:
+    """Record inbox path, hash, and size before blob delete (fail-closed retry guards)."""
+    if renamed_filename is not None:
+        sql = """
+            UPDATE uploads
+            SET archive_path = ?, file_sha256 = ?, archive_file_size = ?, renamed_filename = ?
+            WHERE upload_id = ?
+        """
+        args: tuple = (archive_path, file_sha256, archive_file_size, renamed_filename, upload_id)
+    else:
+        sql = """
+            UPDATE uploads
+            SET archive_path = ?, file_sha256 = ?, archive_file_size = ?
+            WHERE upload_id = ?
+        """
+        args = (archive_path, file_sha256, archive_file_size, upload_id)
+    with _connect() as conn:
+        conn.execute(sql, args)
+
+
+def done_upload_for_blob_key(blob_key: str) -> Optional[sqlite3.Row]:
+    """Most recent ``done`` upload row for this exact blob identity, or None."""
+    with _connect() as conn:
+        return conn.execute(
+            """
+            SELECT upload_id, blob_key, blob_url, archive_path, archive_file_size, file_sha256,
+                   upload_status, received_at, uploaded_at, blob_deleted, error_message
+            FROM uploads
+            WHERE blob_key = ? AND upload_status = 'done'
+            ORDER BY uploaded_at DESC, received_at DESC
+            LIMIT 1
+            """,
+            (blob_key,),
+        ).fetchone()
+
+
+def latest_upload_row_for_blob_key(blob_key: str) -> Optional[sqlite3.Row]:
+    """Most recent upload row for this blob identity (any status)."""
+    with _connect() as conn:
+        return conn.execute(
+            """
+            SELECT upload_id, blob_key, blob_url, upload_status, received_at,
+                   uploaded_at, error_message
+            FROM uploads
+            WHERE blob_key = ?
+            ORDER BY received_at DESC
+            LIMIT 1
+            """,
+            (blob_key,),
+        ).fetchone()
+
+
+def list_uploads_needing_blob_delete() -> list[sqlite3.Row]:
+    """Done uploads whose Vercel blob may still exist (for retry passes)."""
+    sql = """
+        SELECT upload_id, blob_key, blob_url, archive_path, file_sha256, archive_file_size,
+               renamed_filename, student_name
+        FROM uploads
+        WHERE upload_status = 'done'
+          AND (blob_deleted IS NULL OR blob_deleted = 0)
+        ORDER BY uploaded_at ASC
+    """
+    with _connect() as conn:
+        return conn.execute(sql).fetchall()
+
+
 def list_recent_uploads(limit: int = 50) -> list[sqlite3.Row]:
     """Return the most recent upload rows (for a future station UI / log view)."""
     sql = """
@@ -404,7 +514,9 @@ def list_recent_uploads(limit: int = 50) -> list[sqlite3.Row]:
 # Join: print job <-> upload   (rules live in station/matching.py)
 # ---------------------------------------------------------------------------
 
-_UPLOAD_MATCH_COLUMNS = "upload_id, student_name, renamed_filename, received_at"
+_UPLOAD_MATCH_COLUMNS = (
+    "upload_id, student_name, renamed_filename, received_at, label_token"
+)
 
 
 def _done_uploads(conn: sqlite3.Connection) -> list[sqlite3.Row]:
@@ -477,6 +589,45 @@ def list_jobs_for_netid(
             "match_confidence": match.confidence,
         })
     return out
+
+
+def ensure_label_token(upload_id: str) -> str:
+    """Return the upload's label token, creating one if an older row has none."""
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT label_token FROM uploads WHERE upload_id = ?", (upload_id,)
+        ).fetchone()
+        if row is None:
+            return ""
+        existing = row["label_token"]
+        if existing:
+            return str(existing)
+        token = _new_label_token()
+        conn.execute(
+            "UPDATE uploads SET label_token = ? WHERE upload_id = ?",
+            (token, upload_id),
+        )
+        return token
+
+
+def verify_label_token(job_id: str, token: str) -> bool:
+    """True when ``token`` matches the upload tied to this ended job."""
+    if not token:
+        return False
+    job = get_job(job_id)
+    if job is None:
+        return False
+    match = find_upload_for_job(job["subtask_name"], job["start_time"])
+    if match.upload is None:
+        return False
+    expected = match.upload["label_token"]
+    if not expected:
+        return False
+    a = token.encode("utf-8")
+    b = str(expected).encode("utf-8")
+    if len(a) != len(b):
+        return False
+    return hmac.compare_digest(a, b)
 
 
 # ---------------------------------------------------------------------------

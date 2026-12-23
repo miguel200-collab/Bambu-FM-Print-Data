@@ -37,6 +37,9 @@ _EXTENSIONS = (".gcode.3mf", ".3mf.gcode", ".3mf", ".gcode")
 # correspond to a student upload and must be excluded from analysis.
 _CALIBRATION_PREFIXES = ("auto_hms", "auto_cali", "auto_bed_level")
 
+# Cornell NetID-shaped prefix on inbox filenames: ``<netid>_<rest>``.
+_NETID_PREFIX_RE = re.compile(r"^[a-z]{2,4}[0-9]{1,5}_", re.IGNORECASE)
+
 EXACT = "exact"
 NORMALIZED = "normalized"
 AMBIGUOUS = "ambiguous"
@@ -74,6 +77,24 @@ def normalize_netid(netid: Optional[str]) -> str:
     """
     cleaned = re.sub(r"[^a-z0-9._-]+", "_", (netid or "").strip().lower()).strip("_")
     return cleaned[:64]
+
+
+def printer_slug(printer_name: str) -> str:
+    """Stable, non-identifying id for a printer (used in public APIs and upload pathnames)."""
+    return sanitize_name(printer_name).lower()
+
+
+def public_job_display_name(name: Optional[str]) -> Optional[str]:
+    """
+    Filename shown on the public dashboard: drops a leading NetID prefix and the
+    extension, but never exposes the raw ``subtask_name`` when it looked like
+    ``<netid>_<file>``.
+    """
+    if not name or not str(name).strip():
+        return None
+    stem = strip_ext(name)
+    display = _NETID_PREFIX_RE.sub("", stem, count=1)
+    return display if display else stem
 
 
 def sanitize_name(value: str) -> str:

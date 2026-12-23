@@ -4,8 +4,8 @@
 // Two ways in, both validated here and relayed with source set BY THIS ROUTE
 // (never taken from the client):
 //
-//   1. Website:  {netid, job_id, outcome}  -> source="web". The station checks
-//      that the print really belongs to that NetID and ended within 14 days.
+//   1. Website:  {netid, job_id, outcome, label_token}  -> source="web". The
+//      station checks the per-upload token, NetID ownership, and the 14-day window.
 //   2. Email link (FUTURE, disabled unless EMAIL_LABELING_ENABLED=true):
 //      {token, outcome} -> the signed token identifies the print -> source="email".
 
@@ -53,7 +53,9 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "Invalid request." }, { status: 400 });
   }
-  const { netid: rawNetid, job_id, outcome, token } = (body ?? {}) as Record<string, unknown>;
+  const { netid: rawNetid, job_id, outcome, token, label_token: rawLabelToken } = (
+    body ?? {}
+  ) as Record<string, unknown>;
 
   if (!isOutcome(outcome)) {
     return NextResponse.json({ error: "Invalid outcome." }, { status: 400 });
@@ -81,6 +83,13 @@ export async function POST(req: Request) {
   const netid = normalizeNetId(rawNetid);
   if (!netid) return NextResponse.json({ error: "Enter your NetID." }, { status: 400 });
   if (!isJobId(job_id)) return NextResponse.json({ error: "Invalid print." }, { status: 400 });
+  const labelToken = typeof rawLabelToken === "string" ? rawLabelToken.trim() : "";
+  if (!labelToken) {
+    return NextResponse.json(
+      { error: "Reload your print list and try again." },
+      { status: 400 },
+    );
+  }
 
-  return forwardToStation({ job_id, outcome, source: "web", netid });
+  return forwardToStation({ job_id, outcome, source: "web", netid, label_token: labelToken });
 }

@@ -1,21 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PrinterStatusPoller } from "@/lib/printerStatusPoll";
-import type { PrinterSnapshot } from "@/lib/station";
+import type { PublicPrinterSnapshot } from "@/lib/publicPrinters";
 import { PRINTER_STATUS_POLL_MS } from "@/lib/printerStatusUtils";
 
-const SAMPLE: PrinterSnapshot[] = [
+const SAMPLE: PublicPrinterSnapshot[] = [
   {
+    id: "test",
     name: "Test",
-    serial: "ABC",
-    ip: "10.0.0.1",
     connected: true,
     state: "IDLE",
     subtask_name: null,
-    gcode_file: null,
     nozzle_temper: null,
     bed_temper: null,
     filament_type: null,
-    camera_url: null,
   },
 ];
 
@@ -113,13 +110,13 @@ describe("PrinterStatusPoller", () => {
   });
 
   it("ignores stale replies and does not start a fetch while one is in flight", async () => {
-    const first = deferred<PrinterSnapshot[]>();
+    const first = deferred<PublicPrinterSnapshot[]>();
     const fetchPrinters = vi
       .fn()
       .mockImplementationOnce(() => first.promise)
       .mockImplementation(async () => [{ ...SAMPLE[0], state: "RUNNING" }]);
 
-    const results: PrinterSnapshot[][] = [];
+    const results: PublicPrinterSnapshot[][] = [];
     const intervalCallbacks: Array<() => void> = [];
 
     const poller = new PrinterStatusPoller(
@@ -160,13 +157,13 @@ describe("PrinterStatusPoller", () => {
   });
 
   it("drops late replies after stop invalidates the sequence", async () => {
-    const first = deferred<PrinterSnapshot[]>();
+    const first = deferred<PublicPrinterSnapshot[]>();
     const fetchPrinters = vi
       .fn()
       .mockImplementationOnce(() => first.promise)
       .mockImplementation(async () => SAMPLE);
 
-    const results: PrinterSnapshot[][] = [];
+    const results: PublicPrinterSnapshot[][] = [];
     const poller = new PrinterStatusPoller(
       {
         pollMs: PRINTER_STATUS_POLL_MS,

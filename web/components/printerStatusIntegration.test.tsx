@@ -10,21 +10,18 @@ import { PrinterGrid } from "@/components/PrinterGrid";
 import { UploadForm } from "@/components/UploadForm";
 import { PrinterStatusProvider } from "@/components/PrinterStatusProvider";
 import { PRINTER_STATUS_POLL_MS } from "@/lib/printerStatusUtils";
-import type { PrinterSnapshot } from "@/lib/station";
+import type { PublicPrinterSnapshot } from "@/lib/publicPrinters";
 
-const SAMPLE: PrinterSnapshot[] = [
+const SAMPLE: PublicPrinterSnapshot[] = [
   {
+    id: "the_allee",
     name: "The Allee",
-    serial: "01S00C123456789",
-    ip: "10.0.0.3",
     connected: true,
     state: "IDLE",
     subtask_name: null,
-    gcode_file: null,
     nozzle_temper: 25,
     bed_temper: 25,
     filament_type: "PLA",
-    camera_url: null,
     mc_percent: null,
     mc_remaining_minutes: null,
   },

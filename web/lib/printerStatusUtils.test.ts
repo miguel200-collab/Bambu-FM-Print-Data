@@ -1,22 +1,19 @@
 import { describe, expect, it } from "vitest";
-import type { PrinterSnapshot } from "@/lib/station";
+import type { PublicPrinterSnapshot } from "@/lib/publicPrinters";
 import {
   printerSnapshotsEqual,
   stabilizePrinterSnapshots,
 } from "@/lib/printerStatusUtils";
 
-const base: PrinterSnapshot = {
+const base: PublicPrinterSnapshot = {
+  id: "the_allee",
   name: "The Allee",
-  serial: "S1",
-  ip: "10.0.0.2",
   connected: true,
   state: "RUNNING",
-  subtask_name: "part.gcode.3mf",
-  gcode_file: null,
+  subtask_name: "part",
   nozzle_temper: 215,
   bed_temper: 60,
   filament_type: "PLA",
-  camera_url: null,
   mc_percent: 10,
   mc_remaining_minutes: 90,
 };
