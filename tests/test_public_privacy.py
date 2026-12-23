@@ -23,6 +23,8 @@ class LeakyMonitor:
             "bed_temper": 60.0,
             "filament_type": "PLA",
             "camera_url": "http://192.168.1.50/jpg",
+            "mc_percent": 42,
+            "mc_remaining_minutes": 15,
         }
 
 
@@ -35,6 +37,8 @@ def test_public_printer_snapshot_redacts_internals():
     assert row["id"] == "the_allee"
     assert row["subtask_name"] == "benchy"
     assert "ab1234" not in (row["subtask_name"] or "")
+    assert row["mc_percent"] == 42
+    assert row["mc_remaining_minutes"] == 15
 
 
 def test_api_printers_json_has_no_secrets():

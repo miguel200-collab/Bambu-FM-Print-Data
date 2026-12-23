@@ -29,6 +29,8 @@ describe("GET /api/printers", () => {
           subtask_name: "ab1234_widget",
           access_code: "12345678",
           camera_url: "http://192.168.0.10/snap",
+          mc_percent: 33,
+          mc_remaining_minutes: 20,
         },
       ]),
     );
@@ -36,6 +38,8 @@ describe("GET /api/printers", () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(publicPrintersLeak(body)).toBe(false);
+    expect(body[0].mc_percent).toBe(33);
+    expect(body[0].mc_remaining_minutes).toBe(20);
     for (const key of FORBIDDEN_PUBLIC_PRINTER_KEYS) {
       expect(body[0]).not.toHaveProperty(key);
     }
