@@ -4,14 +4,18 @@ import { describe, expect, it } from "vitest";
 
 import NotFound from "@/app/not-found";
 import { HomePageCopy } from "@/components/HomePageCopy";
+import { MyPrintsPageView } from "@/components/MyPrintsPageView";
+import { MyPrintsRequestPageView } from "@/components/MyPrintsRequestPageView";
 import { PrivacyPageView } from "@/components/PrivacyPageView";
 import { TermsPageView } from "@/components/TermsPageView";
 import { UploadForm } from "@/components/UploadForm";
 import { SiteFooter } from "@/components/SiteFooter";
 import {
   DEFAULT_SITE_LEGAL,
+  buildRequestLinkNeutralMessage,
   buildRootMetadata,
   getSiteLegalConfig,
+  invalidStudentIdMessage,
   type SiteLegalConfig,
 } from "./siteLegal";
 
@@ -24,7 +28,7 @@ const EXAMPLE_LAB_CONFIG: SiteLegalConfig = {
   topbarBrandSuffix: "EXAMPLE U",
   footerPrimary: "Example University Fab Lab",
   footerSecondary: "Bambu Farm Dashboard",
-  contactEmail: "fablab@example.edu",
+  contactEmail: "",
   institutionPrivacyUrl: "",
   accessibilityUrl: "",
   showUploadResearchNotice: true,
@@ -114,14 +118,20 @@ describe("site copy with a non-Cornell config", () => {
       ),
       renderToStaticMarkup(createElement(SiteFooter, { config })),
       renderToStaticMarkup(createElement(NotFound)),
+      renderToStaticMarkup(
+        createElement(MyPrintsRequestPageView, { config, enabled: true }),
+      ),
+      renderToStaticMarkup(
+        createElement(MyPrintsPageView, { config, problem: "Use the link from your email." }),
+      ),
     ].join("\n");
   }
 
   it("does not leak Cornell anywhere in configured page markup", () => {
     const html = renderConfiguredSite(EXAMPLE_LAB_CONFIG);
     expect(html.toLowerCase()).not.toContain("cornell");
+    expect(html).not.toContain("cornell.edu");
     expect(html).toContain("Example University Fab Lab");
-    expect(html).toContain("mailto:fablab@example.edu");
     expect(html).toContain("campus ID");
     expect(html).toContain("ExampleHost");
     expect(html).toContain("ExampleMail");
@@ -132,6 +142,10 @@ describe("site copy with a non-Cornell config", () => {
     });
     expect(String(meta.title)).not.toMatch(/cornell/i);
     expect(String(meta.title)).toContain("Fab Lab");
+    expect(buildRequestLinkNeutralMessage(EXAMPLE_LAB_CONFIG).toLowerCase()).not.toContain(
+      "cornell",
+    );
+    expect(invalidStudentIdMessage(EXAMPLE_LAB_CONFIG).toLowerCase()).not.toContain("cornell");
   });
 
   it("omits institution and accessibility footer links when URLs are empty", () => {
