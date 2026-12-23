@@ -63,6 +63,14 @@ describe("getSiteLegalConfig", () => {
     expect(c.accessibilityUrl).toBe(DEFAULT_SITE_LEGAL.accessibilityUrl);
   });
 
+  it("contact email comes only from SITE_CONTACT_EMAIL", () => {
+    expect(getSiteLegalConfig({}).contactEmail).toBe("");
+    expect(getSiteLegalConfig({ SITE_CONTACT_EMAIL: "lab@example.edu" }).contactEmail).toBe(
+      "lab@example.edu",
+    );
+    expect(getSiteLegalConfig({ SITE_CONTACT_EMAIL: "" }).contactEmail).toBe("");
+  });
+
   it("empty URL env vars hide institution and accessibility links", () => {
     const c = getSiteLegalConfig({
       SITE_INSTITUTION_PRIVACY_URL: "",
@@ -110,7 +118,7 @@ describe("site copy with a non-Cornell config", () => {
     const html = renderConfiguredSite(EXAMPLE_LAB_CONFIG);
     expect(html.toLowerCase()).not.toContain("cornell");
     expect(html).toContain("Example University Fab Lab");
-    expect(html).toContain("fablab@example.edu");
+    expect(html).toContain("mailto:fablab@example.edu");
     expect(html).toContain("campus ID");
     expect(html).toContain("ExampleHost");
     expect(html).toContain("ExampleMail");

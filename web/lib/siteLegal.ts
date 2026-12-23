@@ -14,6 +14,7 @@ export type SiteLegalConfig = {
   topbarBrandSuffix: string;
   footerPrimary: string;
   footerSecondary: string;
+  /** From SITE_CONTACT_EMAIL only; empty when unset. */
   contactEmail: string;
   institutionPrivacyUrl: string;
   accessibilityUrl: string;
@@ -44,7 +45,6 @@ export const DEFAULT_SITE_LEGAL: SiteLegalConfig = {
   topbarBrandSuffix: "CORNELL TECH",
   footerPrimary: "Cornell Tech MakerLAB",
   footerSecondary: "Bambu Farm Dashboard",
-  contactEmail: "[MakerLAB contact email]",
   institutionPrivacyUrl: "https://privacy.cornell.edu/",
   accessibilityUrl: "https://accessibility.cornell.edu/",
   showUploadResearchNotice: true,
@@ -102,7 +102,7 @@ export function getSiteLegalConfig(env: EnvSource = process.env): SiteLegalConfi
     topbarBrandSuffix: envStrPresent(env, "SITE_TOPBAR_BRAND_SUFFIX", d.topbarBrandSuffix),
     footerPrimary: envStr(env, "SITE_FOOTER_PRIMARY", d.footerPrimary),
     footerSecondary: envStr(env, "SITE_FOOTER_SECONDARY", d.footerSecondary),
-    contactEmail: envStr(env, "SITE_CONTACT_EMAIL", d.contactEmail),
+    contactEmail: envStrPresent(env, "SITE_CONTACT_EMAIL", ""),
     institutionPrivacyUrl: envStrPresent(
       env,
       "SITE_INSTITUTION_PRIVACY_URL",

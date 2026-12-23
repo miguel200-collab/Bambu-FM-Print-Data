@@ -5,7 +5,7 @@
 | 1 | `SiteFooter` in root `layout.tsx` inside `.site-footer-wrap` | Verifier: footer on every route including default 404; removed per-page footers. |
 | 1b | `SiteTopbar` + `topbarBrandPrimary` / `topbarBrandSuffix` in `siteLegal` | Legal pages and nav brand read config; no hardcoded Cornell in page modules. |
 | 2 | Org-specific strings live in `web/lib/siteLegal.ts` (`DEFAULT_SITE_LEGAL`) | Miguel: public repo — forks edit one typed file; optional `SITE_*` env overrides at deploy. Legal templates stay Cornell-free. |
-| 2b | Contact email default `[MakerLAB contact email]` in config | No published MakerLAB address in repo; replace in config before production. |
+| 2b | Contact email only from `SITE_CONTACT_EMAIL` | Miguel: no hardcoded address in repo. Unset/empty → in-person Questions line using `labShortName`. |
 | 3 | Upload still asks for NetID; no consent checkbox | Product requirement: one-line notice only. NetID field unchanged in `UploadForm`. |
 | 4 | Privacy storage wording matches `station/file_watcher.py` | Blob deleted after successful archive to inbox; durable state on station SQLite (`print_dataset.db`). |
 | 5 | Policy credits on-page | Basecamp policies (CC BY 4.0) for privacy; Automattic Legalmattic (CC BY-SA 4.0) for terms. |
@@ -16,5 +16,5 @@
 
 ## TODO before production
 
-- Replace `[MakerLAB contact email]` with the real lab address (Miguel / Niti review).
+- Set `SITE_CONTACT_EMAIL` on Vercel once Niti confirms the lab address (not a merge blocker).
 - Deploy with the site; smoke-test `/privacy`, `/terms`, footer links, and upload notice (target **Jan 3, 2027**).

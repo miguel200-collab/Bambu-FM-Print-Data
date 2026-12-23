@@ -1,3 +1,4 @@
+import { PrivacyDeletionContact, PrivacyQuestionsContact } from "@/components/LegalContact";
 import type { SiteLegalConfig } from "@/lib/siteLegal";
 import { formatLegalLastUpdated } from "@/lib/siteLegal";
 
@@ -83,11 +84,7 @@ export function LegalPrivacyContent({ config }: { config: SiteLegalConfig }) {
       </p>
 
       <h2>Deletion</h2>
-      <p>
-        You can ask {config.labShortName} staff to delete your folder of archived files on the station
-        laptop. Email <span className="mono">{config.contactEmail}</span> with your{" "}
-        {config.studentIdLabel} and what you want removed.
-      </p>
+      <PrivacyDeletionContact config={config} />
       <p>
         Scheduled backups additively mirror the upload archive into the backup destination — they do
         not delete files from the backup when a file is removed on the laptop. An older backup copy
@@ -105,9 +102,7 @@ export function LegalPrivacyContent({ config }: { config: SiteLegalConfig }) {
       ) : null}
 
       <h2>Questions</h2>
-      <p>
-        Contact {config.labShortName} at <span className="mono">{config.contactEmail}</span>.
-      </p>
+      <PrivacyQuestionsContact config={config} />
 
       <p className="legal-credit">
         Wording adapted from{" "}
