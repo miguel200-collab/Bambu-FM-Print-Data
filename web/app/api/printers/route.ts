@@ -4,6 +4,7 @@
 // matching the page's offline handling.
 
 import { NextResponse } from "next/server";
+import { toPublicPrinters } from "@/lib/publicPrinters";
 import { fetchPrinters } from "@/lib/station";
 
 export const dynamic = "force-dynamic";
@@ -12,7 +13,7 @@ export const revalidate = 0;
 export async function GET() {
   try {
     const printers = await fetchPrinters();
-    return NextResponse.json(printers);
+    return NextResponse.json(toPublicPrinters(printers));
   } catch {
     return NextResponse.json([]);
   }

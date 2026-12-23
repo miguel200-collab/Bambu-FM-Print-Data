@@ -1,7 +1,9 @@
 /**
- * Org-specific text for /privacy, /terms, footer, top bar, and upload notice.
+ * Org-specific text for /privacy, /terms, footer, top bar, upload notice, and site metadata.
  * Forks: edit DEFAULT_SITE_LEGAL below, or override at deploy time via env vars.
  */
+
+import type { Metadata } from "next";
 
 export type SiteLegalConfig = {
   organizationName: string;
@@ -18,8 +20,18 @@ export type SiteLegalConfig = {
   showUploadResearchNotice: boolean;
   legalLastUpdated: string;
   studentIdLabel: string;
-  /** Domain for optional print-finished email (e.g. campus ID @ this domain). */
+  studentIdFieldHint: string;
   printFinishedEmailDomain: string;
+  documentTitle: string;
+  documentDescription: string;
+  notFoundTitle: string;
+  labelPageTitle: string;
+  labelPageDescription: string;
+  homeHeroBlurb: string;
+  aboutBlurb: string;
+  blobHostingProviderName: string;
+  backupSyncProviderNames: string;
+  optionalEmailProviderName: string;
 };
 
 /** Cornell Tech MakerLAB — this deployment's defaults. */
@@ -38,7 +50,21 @@ export const DEFAULT_SITE_LEGAL: SiteLegalConfig = {
   showUploadResearchNotice: true,
   legalLastUpdated: "December 23, 2026",
   studentIdLabel: "NetID",
+  studentIdFieldHint: "Your Cornell NetID — used as your inbox folder name.",
   printFinishedEmailDomain: "cornell.edu",
+  documentTitle: "MakerLAB // Cornell Tech — Bambu Farm",
+  documentDescription:
+    "Live printer status and student print submission for the Cornell Tech MakerLAB Bambu farm.",
+  notFoundTitle: "Page not found — MakerLAB // Cornell Tech — Bambu Farm",
+  labelPageTitle: "Label my print — MakerLAB // Cornell Tech",
+  labelPageDescription: "Tell the MakerLAB how your print turned out.",
+  homeHeroBlurb:
+    "Live status from the MakerLAB Bambu fleet. Submit a sliced print from home and pick it up from the lab's upload inbox on the dedicated laptop.",
+  aboutBlurb:
+    "This dashboard is a custom monitor for the Cornell Tech MakerLAB Bambu fleet. It is separate from the official Bambu Farm Manager app that runs on the same laptop. Printer telemetry is read over MQTT; uploads flow through Vercel Blob to the lab's inbox.",
+  blobHostingProviderName: "Vercel",
+  backupSyncProviderNames: "OneDrive, Google Drive, or similar cloud sync",
+  optionalEmailProviderName: "Resend",
 };
 
 type EnvSource = Record<string, string | undefined>;
@@ -90,14 +116,45 @@ export function getSiteLegalConfig(env: EnvSource = process.env): SiteLegalConfi
     ),
     legalLastUpdated: envStr(env, "SITE_LEGAL_LAST_UPDATED", d.legalLastUpdated),
     studentIdLabel: envStr(env, "SITE_STUDENT_ID_LABEL", d.studentIdLabel),
+    studentIdFieldHint: envStr(env, "SITE_STUDENT_ID_FIELD_HINT", d.studentIdFieldHint),
     printFinishedEmailDomain: envStr(
       env,
       "SITE_PRINT_FINISHED_EMAIL_DOMAIN",
       d.printFinishedEmailDomain,
+    ),
+    documentTitle: envStr(env, "SITE_DOCUMENT_TITLE", d.documentTitle),
+    documentDescription: envStr(env, "SITE_DOCUMENT_DESCRIPTION", d.documentDescription),
+    notFoundTitle: envStr(env, "SITE_NOT_FOUND_TITLE", d.notFoundTitle),
+    labelPageTitle: envStr(env, "SITE_LABEL_PAGE_TITLE", d.labelPageTitle),
+    labelPageDescription: envStr(env, "SITE_LABEL_PAGE_DESCRIPTION", d.labelPageDescription),
+    homeHeroBlurb: envStr(env, "SITE_HOME_HERO_BLURB", d.homeHeroBlurb),
+    aboutBlurb: envStr(env, "SITE_ABOUT_BLURB", d.aboutBlurb),
+    blobHostingProviderName: envStr(
+      env,
+      "SITE_BLOB_HOSTING_PROVIDER_NAME",
+      d.blobHostingProviderName,
+    ),
+    backupSyncProviderNames: envStr(
+      env,
+      "SITE_BACKUP_SYNC_PROVIDER_NAMES",
+      d.backupSyncProviderNames,
+    ),
+    optionalEmailProviderName: envStr(
+      env,
+      "SITE_OPTIONAL_EMAIL_PROVIDER_NAME",
+      d.optionalEmailProviderName,
     ),
   };
 }
 
 export function formatLegalLastUpdated(config: SiteLegalConfig): string {
   return `Last updated ${config.legalLastUpdated}`;
+}
+
+export function buildRootMetadata(env: EnvSource = process.env): Metadata {
+  const c = getSiteLegalConfig(env);
+  return {
+    title: c.documentTitle,
+    description: c.documentDescription,
+  };
 }

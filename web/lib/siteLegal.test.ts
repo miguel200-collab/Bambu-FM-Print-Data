@@ -2,11 +2,15 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
+import NotFound from "@/app/not-found";
+import { HomePageCopy } from "@/components/HomePageCopy";
 import { PrivacyPageView } from "@/components/PrivacyPageView";
 import { TermsPageView } from "@/components/TermsPageView";
+import { UploadForm } from "@/components/UploadForm";
 import { SiteFooter } from "@/components/SiteFooter";
 import {
   DEFAULT_SITE_LEGAL,
+  buildRootMetadata,
   getSiteLegalConfig,
   type SiteLegalConfig,
 } from "./siteLegal";
@@ -26,7 +30,18 @@ const EXAMPLE_LAB_CONFIG: SiteLegalConfig = {
   showUploadResearchNotice: true,
   legalLastUpdated: "January 1, 2026",
   studentIdLabel: "campus ID",
+  studentIdFieldHint: "Your campus ID — used as your inbox folder name.",
   printFinishedEmailDomain: "example.edu",
+  documentTitle: "Fab Lab — Example U Bambu Farm",
+  documentDescription: "Printer status for Example University Fab Lab.",
+  notFoundTitle: "Page not found — Fab Lab — Example U",
+  labelPageTitle: "Label my print — Fab Lab — Example U",
+  labelPageDescription: "Tell the Fab Lab how your print turned out.",
+  homeHeroBlurb: "Live status from the Fab Lab Bambu fleet.",
+  aboutBlurb: "Custom monitor for the Example University Fab Lab Bambu fleet.",
+  blobHostingProviderName: "ExampleHost",
+  backupSyncProviderNames: "Example Cloud sync",
+  optionalEmailProviderName: "ExampleMail",
 };
 
 describe("getSiteLegalConfig", () => {
@@ -58,20 +73,54 @@ describe("getSiteLegalConfig", () => {
   });
 });
 
-describe("legal pages with a non-Cornell config", () => {
-  it("does not leak Cornell from full privacy and terms page markup", () => {
-    const html = [
-      renderToStaticMarkup(createElement(PrivacyPageView, { config: EXAMPLE_LAB_CONFIG })),
-      renderToStaticMarkup(createElement(TermsPageView, { config: EXAMPLE_LAB_CONFIG })),
-      renderToStaticMarkup(createElement(SiteFooter, { config: EXAMPLE_LAB_CONFIG })),
-    ].join("\n");
+describe("buildRootMetadata", () => {
+  it("uses configured document title and description", () => {
+    const m = buildRootMetadata({
+      SITE_DOCUMENT_TITLE: "Test title",
+      SITE_DOCUMENT_DESCRIPTION: "Test description",
+    });
+    expect(m.title).toBe("Test title");
+    expect(m.description).toBe("Test description");
+  });
+});
 
+describe("site copy with a non-Cornell config", () => {
+  function renderConfiguredSite(config: SiteLegalConfig) {
+    return [
+      renderToStaticMarkup(createElement(PrivacyPageView, { config })),
+      renderToStaticMarkup(createElement(TermsPageView, { config })),
+      renderToStaticMarkup(createElement(HomePageCopy, { config })),
+      renderToStaticMarkup(
+        createElement(UploadForm, {
+          printers: [],
+          uploadLegal: {
+            showUploadResearchNotice: config.showUploadResearchNotice,
+            labShortName: config.labShortName,
+            studentIdLabel: config.studentIdLabel,
+            studentIdFieldHint: config.studentIdFieldHint,
+          },
+        }),
+      ),
+      renderToStaticMarkup(createElement(SiteFooter, { config })),
+      renderToStaticMarkup(createElement(NotFound)),
+    ].join("\n");
+  }
+
+  it("does not leak Cornell anywhere in configured page markup", () => {
+    const html = renderConfiguredSite(EXAMPLE_LAB_CONFIG);
     expect(html.toLowerCase()).not.toContain("cornell");
-    expect(html).toContain("FAB");
-    expect(html).toContain("EXAMPLE U");
     expect(html).toContain("Example University Fab Lab");
     expect(html).toContain("fablab@example.edu");
     expect(html).toContain("campus ID");
+    expect(html).toContain("ExampleHost");
+    expect(html).toContain("ExampleMail");
+    const meta = buildRootMetadata({
+      SITE_DOCUMENT_TITLE: EXAMPLE_LAB_CONFIG.documentTitle,
+      SITE_DOCUMENT_DESCRIPTION: EXAMPLE_LAB_CONFIG.documentDescription,
+      SITE_NOT_FOUND_TITLE: EXAMPLE_LAB_CONFIG.notFoundTitle,
+    });
+    expect(String(meta.title)).not.toMatch(/cornell/i);
+    expect(String(meta.title)).toContain("Fab Lab");
   });
 
   it("omits institution and accessibility footer links when URLs are empty", () => {

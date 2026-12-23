@@ -2,15 +2,16 @@ import { UploadForm } from "@/components/UploadForm";
 import { PrinterGrid } from "@/components/PrinterGrid";
 import { ConnectionPill } from "@/components/ConnectionPill";
 import { SiteTopbar } from "@/components/SiteTopbar";
+import { toPublicPrinters, type PublicPrinterSnapshot } from "@/lib/publicPrinters";
 import { getSiteLegalConfig } from "@/lib/siteLegal";
-import { fetchPrinters, type PrinterSnapshot } from "@/lib/station";
+import { fetchPrinters } from "@/lib/station";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
-async function loadPrinters(): Promise<PrinterSnapshot[]> {
+async function loadPrinters(): Promise<PublicPrinterSnapshot[]> {
   try {
-    return await fetchPrinters();
+    return toPublicPrinters(await fetchPrinters());
   } catch {
     return [];
   }
@@ -43,11 +44,7 @@ export default async function Page() {
           <h1 className="hero-title">
             <span className="plus">+</span>PRINTERS <span className="dim">{"// FARM"}</span>
           </h1>
-          <p className="hero-sub">
-            Live status from the MakerLAB Bambu fleet. Submit a sliced print
-            from home and pick it up from the lab&apos;s upload inbox on the
-            dedicated laptop.
-          </p>
+          <p className="hero-sub">{legal.homeHeroBlurb}</p>
         </section>
 
         <PrinterGrid initialPrinters={printers} />
@@ -73,6 +70,8 @@ export default async function Page() {
             uploadLegal={{
               showUploadResearchNotice: legal.showUploadResearchNotice,
               labShortName: legal.labShortName,
+              studentIdLabel: legal.studentIdLabel,
+              studentIdFieldHint: legal.studentIdFieldHint,
             }}
           />
         </section>
@@ -85,13 +84,9 @@ export default async function Page() {
             </div>
           </div>
           <p className="hero-sub" style={{ maxWidth: 640 }}>
-            This dashboard is a custom monitor for the Cornell Tech MakerLAB
-            Bambu fleet. It is separate from the official Bambu Farm Manager
-            app that runs on the same laptop. Printer telemetry is read over
-            MQTT; uploads flow through Vercel Blob to the lab&apos;s inbox.
+            {legal.aboutBlurb}
           </p>
         </section>
-
       </main>
 
       <a className="fab" href="#submit" aria-label="Submit a print" title="Submit a print">

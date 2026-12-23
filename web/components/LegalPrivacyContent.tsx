@@ -59,15 +59,16 @@ export function LegalPrivacyContent({ config }: { config: SiteLegalConfig }) {
 
       <h2>Where it is stored</h2>
       <p>
-        When you upload, the file goes briefly to private Vercel Blob storage. The {config.labShortName}{" "}
-        station laptop downloads it, saves a copy under your {config.studentIdLabel} folder on that
-        laptop, and removes the blob from Vercel after the station saves it (deletes are retried if a
-        delete fails). Ongoing records (uploads, print jobs, and labels) live in a SQLite database on
-        the same dedicated station laptop — not on the public website.
+        When you upload, the file goes briefly to private {config.blobHostingProviderName} Blob storage.
+        The {config.labShortName} station laptop downloads it, saves a copy under your{" "}
+        {config.studentIdLabel} folder on that laptop, and removes the blob from{" "}
+        {config.blobHostingProviderName} after the station saves it (deletes are retried if a delete
+        fails). Ongoing records (uploads, print jobs, and labels) live in a SQLite database on the
+        same dedicated station laptop — not on the public website.
       </p>
       <p>
-        The station runs a scheduled backup of the database (and mirrors upload archives) into a
-        folder configured by the lab. That folder may sync via OneDrive, Google Drive, or similar to a{" "}
+        The station runs a scheduled backup of the database (and mirrors upload archives into the
+        backup destination). That destination may use {config.backupSyncProviderNames} to a{" "}
         {config.labShortName}-controlled cloud backup.
       </p>
 
@@ -75,8 +76,10 @@ export function LegalPrivacyContent({ config }: { config: SiteLegalConfig }) {
       <p>
         {config.labShortName} staff and researchers working on the farm and related studies. Station
         logs can include file paths that contain {config.studentIdLabel}s. We do not sell your data.
-        We do not share it outside {rulesOrg} except with service providers needed to host the
-        website and blob upload (for example Vercel).
+        We do not share it outside {rulesOrg} except with service providers needed to run the site
+        (for example {config.blobHostingProviderName} for hosting and blob upload,{" "}
+        {config.backupSyncProviderNames} for off-laptop backups, and {config.optionalEmailProviderName}{" "}
+        if optional print-finished email is enabled).
       </p>
 
       <h2>Deletion</h2>
@@ -84,6 +87,11 @@ export function LegalPrivacyContent({ config }: { config: SiteLegalConfig }) {
         You can ask {config.labShortName} staff to delete your folder of archived files on the station
         laptop. Email <span className="mono">{config.contactEmail}</span> with your{" "}
         {config.studentIdLabel} and what you want removed.
+      </p>
+      <p>
+        Scheduled backups additively mirror the upload archive into the backup destination — they do
+        not delete files from the backup when a file is removed on the laptop. An older backup copy
+        can remain until someone removes it from the backup manually.
       </p>
 
       {config.institutionPrivacyUrl ? (

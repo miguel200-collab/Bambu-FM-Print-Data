@@ -2,25 +2,31 @@
 
 import { useState } from "react";
 import { upload } from "@vercel/blob/client";
-import type { PrinterSnapshot } from "@/lib/station";
+import type { PublicPrinterSnapshot } from "@/lib/publicPrinters";
 import {
   buildPathname,
   EXPORT_HINT,
   hasZipSignature,
   isAllowedFilename,
 } from "@/lib/blob";
+import { saveUploadLabelToken } from "@/lib/labelTokenStorage";
 
 export type UploadLegalNotice = {
   showUploadResearchNotice: boolean;
   labShortName: string;
+  studentIdLabel: string;
+  studentIdFieldHint: string;
 };
 
 interface Props {
-  printers: PrinterSnapshot[];
+  printers: PublicPrinterSnapshot[];
   uploadLegal?: UploadLegalNotice;
 }
 
+const DEFAULT_STUDENT_ID_LABEL = "NetID";
+
 export function UploadForm({ printers, uploadLegal }: Props) {
+  const studentIdLabel = uploadLegal?.studentIdLabel ?? DEFAULT_STUDENT_ID_LABEL;
   const [name, setName] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [target, setTarget] = useState("any");
@@ -34,7 +40,7 @@ export function UploadForm({ printers, uploadLegal }: Props) {
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!name.trim()) {
-      setStatus({ kind: "err", msg: "Please enter your NetID." });
+      setStatus({ kind: "err", msg: `Please enter your ${studentIdLabel}.` });
       return;
     }
     if (!file) {
@@ -62,12 +68,19 @@ export function UploadForm({ printers, uploadLegal }: Props) {
     setProgress(0);
     setStatus({ kind: null, msg: "" });
     try {
-      const pathname = buildPathname(name.trim(), target, file.name);
+      const trimmedName = name.trim();
+      const pathname = buildPathname(trimmedName, target, file.name);
+      const mintRes = await fetch("/api/upload/label-token", { method: "POST" });
+      const mintBody = (await mintRes.json()) as { label_token?: string };
+      if (!mintRes.ok || !mintBody.label_token) {
+        throw new Error("Could not start upload. Please try again.");
+      }
+      saveUploadLabelToken(trimmedName, file.name, mintBody.label_token);
       const blob = await upload(pathname, file, {
         access: "private",
         handleUploadUrl: "/api/upload",
         multipart: true,
-        clientPayload: JSON.stringify({ studentName: name.trim(), targetPrinter: target }),
+        clientPayload: JSON.stringify({ label_token: mintBody.label_token }),
         onUploadProgress: (evt) => setProgress(Math.round(evt.percentage)),
       });
       setStatus({
@@ -88,7 +101,7 @@ export function UploadForm({ printers, uploadLegal }: Props) {
   return (
     <form className="form" onSubmit={onSubmit}>
       <div className="field">
-        <label htmlFor="name">NetID</label>
+        <label htmlFor="name">{studentIdLabel}</label>
         <input
           id="name"
           type="text"
@@ -96,7 +109,10 @@ export function UploadForm({ printers, uploadLegal }: Props) {
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
-        <span className="hint">Your Cornell NetID — used as your inbox folder name.</span>
+        <span className="hint">
+          {uploadLegal?.studentIdFieldHint ??
+            `Your ${studentIdLabel} — used as your inbox folder name.`}
+        </span>
       </div>
 
       <div className="field">
@@ -107,7 +123,7 @@ export function UploadForm({ printers, uploadLegal }: Props) {
             const state = (p.state || (p.connected ? "IDLE" : "OFFLINE")).toUpperCase();
             const label = p.connected ? `${p.name} — ${state}` : `${p.name} — OFFLINE`;
             return (
-              <option key={p.serial} value={p.serial}>
+              <option key={p.id} value={p.id}>
                 {label}
               </option>
             );

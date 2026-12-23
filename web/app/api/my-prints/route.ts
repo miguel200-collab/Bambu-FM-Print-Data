@@ -34,7 +34,17 @@ export async function GET(req: Request) {
         { status: res.status >= 400 && res.status < 500 ? res.status : 502 },
       );
     }
-    return NextResponse.json(await res.json());
+    const data = (await res.json()) as { prints?: unknown[] };
+    if (Array.isArray(data.prints)) {
+      data.prints = data.prints.map((row) => {
+        if (row && typeof row === "object") {
+          const { label_token: _removed, ...rest } = row as Record<string, unknown>;
+          return rest;
+        }
+        return row;
+      });
+    }
+    return NextResponse.json(data);
   } catch (err) {
     if (err instanceof StationUnavailableError) {
       return NextResponse.json({ error: STATION_OFFLINE_MESSAGE }, { status: 503 });

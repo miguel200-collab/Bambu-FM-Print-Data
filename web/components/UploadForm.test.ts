@@ -4,12 +4,19 @@ import { describe, expect, it } from "vitest";
 
 import { UploadForm } from "./UploadForm";
 
+const UPLOAD_LEGAL = {
+  showUploadResearchNotice: true,
+  labShortName: "Fab Lab",
+  studentIdLabel: "campus ID",
+  studentIdFieldHint: "Your campus ID — used as your inbox folder name.",
+};
+
 describe("UploadForm upload notice", () => {
-  it("shows the research notice without a consent checkbox and keeps NetID", () => {
+  it("shows the research notice without a consent checkbox and keeps student ID field", () => {
     const html = renderToStaticMarkup(
       createElement(UploadForm, {
         printers: [],
-        uploadLegal: { showUploadResearchNotice: true, labShortName: "Fab Lab" },
+        uploadLegal: UPLOAD_LEGAL,
       }),
     );
 
@@ -17,7 +24,8 @@ describe("UploadForm upload notice", () => {
     expect(html).toContain("Fab Lab research");
     expect(html).toContain('href="/privacy"');
     expect(html).toContain('id="name"');
-    expect(html).toContain("NetID");
+    expect(html).toContain("campus ID");
+    expect(html).toContain("Your campus ID — used as your inbox folder name.");
     expect(html).not.toContain('type="checkbox"');
   });
 
@@ -25,7 +33,7 @@ describe("UploadForm upload notice", () => {
     const html = renderToStaticMarkup(
       createElement(UploadForm, {
         printers: [],
-        uploadLegal: { showUploadResearchNotice: false, labShortName: "Fab Lab" },
+        uploadLegal: { ...UPLOAD_LEGAL, showUploadResearchNotice: false },
       }),
     );
     expect(html).not.toContain("upload-notice");

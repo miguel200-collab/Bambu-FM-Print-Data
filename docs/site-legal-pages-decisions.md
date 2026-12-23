@@ -2,14 +2,16 @@
 
 | # | Decision | Why |
 |---|----------|-----|
-| 1 | Shared `SiteFooter` on home, label, privacy, and terms (not root layout) | Home and label already wrap content in `main.page`; replacing their inline footers avoids double footers and keeps the FAB on home unchanged. |
+| 1 | `SiteFooter` in root `layout.tsx` inside `.site-footer-wrap` | Verifier: footer on every route including default 404; removed per-page footers. |
+| 1b | `SiteTopbar` + `topbarBrandPrimary` / `topbarBrandSuffix` in `siteLegal` | Legal pages and nav brand read config; no hardcoded Cornell in page modules. |
 | 2 | Org-specific strings live in `web/lib/siteLegal.ts` (`DEFAULT_SITE_LEGAL`) | Miguel: public repo — forks edit one typed file; optional `SITE_*` env overrides at deploy. Legal templates stay Cornell-free. |
 | 2b | Contact email default `[MakerLAB contact email]` in config | No published MakerLAB address in repo; replace in config before production. |
 | 3 | Upload still asks for NetID; no consent checkbox | Product requirement: one-line notice only. NetID field unchanged in `UploadForm`. |
 | 4 | Privacy storage wording matches `station/file_watcher.py` | Blob deleted after successful archive to inbox; durable state on station SQLite (`print_dataset.db`). |
 | 5 | Policy credits on-page | Basecamp policies (CC BY 4.0) for privacy; Automattic Legalmattic (CC BY-SA 4.0) for terms. |
 | 6 | Vitest renders pages via `react-dom/server` | Matches `PrinterCard.test.ts`; no new test dependencies. `siteLegal.test.ts` asserts no Cornell leak with an Example University config. |
-| 8 | Empty institution/accessibility URLs hide links/sections | Footer and privacy page conditional on non-empty URL strings. |
+| 8 | Empty institution/accessibility URLs hide links/sections | `envStrPresent` distinguishes unset env (use default) from `""` (hide). Footer includes institution privacy link when URL set. |
+| 9 | Privacy copy matches station behavior | Backups via synced folder (`run_backup.bat`), blob delete + retry, features/hashes/families, logs with NetIDs, optional email off by default. |
 | 7 | Did not touch `PrinterCard.tsx`, `app/api/printers/route.ts`, or label API flow | Open PRs #1, #2, #7 overlap risk — this branch is based on `239b405` only. |
 
 ## TODO before production

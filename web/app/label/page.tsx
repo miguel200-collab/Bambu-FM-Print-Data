@@ -9,10 +9,13 @@ import { resolveLabelLink } from "@/lib/labelLinks";
 // Depends on the ?t= query string (future email links).
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: "Label my print — MakerLAB // Cornell Tech",
-  description: "Tell the MakerLAB how your print turned out.",
-};
+export function generateMetadata(): Metadata {
+  const c = getSiteLegalConfig();
+  return {
+    title: c.labelPageTitle,
+    description: c.labelPageDescription,
+  };
+}
 
 export default function LabelPage({
   searchParams,
