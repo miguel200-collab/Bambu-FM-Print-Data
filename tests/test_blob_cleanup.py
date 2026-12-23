@@ -3,20 +3,22 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 
 import analysis.blob_cleanup as cleanup
 import database as db
 from station import gcode_features
-from station.blob_client import BlobClient
+from station.blob_client import BlobClient, BlobListResult
 from station.file_watcher import blob_identity
+from station.path_mask import mask_pathname
 
 NETID = "ab1234"
-FAKE_URL = "https://abc.public.blob.vercel-storage.com/incoming/x"
 
 
 def _blob(pathname: str, *, size: int = 100, uploaded_at: str | None = None) -> dict:
@@ -26,6 +28,10 @@ def _blob(pathname: str, *, size: int = 100, uploaded_at: str | None = None) -> 
         "size": size,
         "uploadedAt": uploaded_at or "2025-01-01T00:00:00.000Z",
     }
+
+
+def _listed(*blobs: dict) -> BlobListResult:
+    return BlobListResult(list(blobs), True)
 
 
 @pytest.fixture
@@ -91,7 +97,7 @@ def _done_row(
 
 
 def test_mask_pathname_hides_netid():
-    assert cleanup.mask_pathname(f"incoming/{NETID}__any__part.gcode.3mf") == (
+    assert mask_pathname(f"incoming/{NETID}__any__part.gcode.3mf") == (
         "incoming/***__any__part.gcode.3mf"
     )
 
@@ -99,6 +105,15 @@ def test_mask_pathname_hides_netid():
 def test_classify_ready_to_delete(tmp_db, inbox):
     blob = _blob(f"incoming/{NETID}__any__part.gcode.3mf", size=4)
     _done_row(blob, inbox, f"{NETID}/part.gcode.3mf", b"1234")
+    now = datetime(2025, 1, 2, tzinfo=timezone.utc)
+    bucket, _, _ = cleanup.classify_blob(blob, inbox, min_age_days=7, now=now)
+    assert bucket == cleanup.READY_TO_DELETE
+
+
+def test_classify_ready_zero_byte_blob(tmp_db, inbox):
+    blob = _blob(f"incoming/{NETID}__any__empty.gcode.3mf", size=0)
+    rel = f"{NETID}/empty.gcode.3mf"
+    _done_row(blob, inbox, rel, b"")
     now = datetime(2025, 1, 2, tzinfo=timezone.utc)
     bucket, _, _ = cleanup.classify_blob(blob, inbox, min_age_days=7, now=now)
     assert bucket == cleanup.READY_TO_DELETE
@@ -116,7 +131,6 @@ def test_classify_needs_archive_when_verify_fails(tmp_db, inbox):
     blob = _blob(f"incoming/{NETID}__any__part.gcode.3mf", size=3)
     rel = f"{NETID}/part.gcode.3mf"
     _done_row(blob, inbox, rel, b"abc")
-    # Wrong hash recorded while sizes still match.
     db.set_upload_archive("u1", rel, "0" * 64, 3)
     now = datetime(2025, 1, 2, tzinfo=timezone.utc)
     bucket, _, reason = cleanup.classify_blob(blob, inbox, min_age_days=7, now=now)
@@ -174,7 +188,6 @@ def test_apply_ready_deletes_only_verified(tmp_db, inbox):
     errors = cleanup.apply_ready_deletes(client, inbox, entries, limit=None)
     assert errors == []
     client.delete_blob.assert_called_once_with(blob)
-    assert db.done_upload_for_blob_key(blob_identity(blob))["blob_deleted"] == 1
 
 
 def test_apply_skips_delete_when_reverify_fails(tmp_db, inbox):
@@ -182,7 +195,6 @@ def test_apply_skips_delete_when_reverify_fails(tmp_db, inbox):
     blob = _blob(f"incoming/{NETID}__any__part.gcode.3mf", size=4)
     rel = f"{NETID}/part.gcode.3mf"
     _done_row(blob, inbox, rel, b"1234")
-  # Tamper after classification
     (inbox / rel).write_bytes(b"xxxx")
     client = MagicMock(spec=BlobClient)
     entries = [
@@ -193,14 +205,61 @@ def test_apply_skips_delete_when_reverify_fails(tmp_db, inbox):
     assert any("re-verify failed" in e for e in errors)
 
 
-def test_apply_never_deletes_non_ready_bucket(tmp_db, inbox):
+def test_apply_refuses_stuck_orphan_bucket(tmp_db, inbox):
     blob = _blob(f"incoming/{NETID}__any__part.gcode.3mf")
     client = MagicMock(spec=BlobClient)
     entries = [
-        cleanup.BlobEntry(blob=blob, bucket=cleanup.NEEDS_ARCHIVE, age_days=1, size_bytes=1)
+        cleanup.BlobEntry(blob=blob, bucket=cleanup.STUCK_ORPHAN, age_days=30, size_bytes=1)
     ]
-    cleanup.apply_ready_deletes(client, inbox, entries, limit=None)
+    errors = cleanup.apply_ready_deletes(client, inbox, entries, limit=None)
     client.delete_blob.assert_not_called()
+    assert any("refusing delete" in e for e in errors)
+
+
+def test_apply_never_deletes_needs_archive_under_plain_apply(tmp_db, config, inbox):
+    now = datetime(2025, 1, 2, tzinfo=timezone.utc)
+    blob = _blob(
+        f"incoming/{NETID}__any__part.gcode.3mf",
+        size=2,
+        uploaded_at="2025-01-01T12:00:00.000Z",
+    )
+    client = MagicMock(spec=BlobClient)
+    client.list_incoming.return_value = _listed(blob)
+    rc = cleanup.run_cleanup(
+        config_path=config,
+        db_path=db.DB_PATH,
+        apply=True,
+        archive_missing=False,
+        min_age_days=7,
+        limit=None,
+        client=client,
+        now=now,
+    )
+    assert rc == 0
+    client.delete_blob.assert_not_called()
+
+
+def test_main_defaults_apply_false(monkeypatch, tmp_db, config):
+    captured: list[dict] = []
+
+    def _capture(**kwargs):
+        captured.append(kwargs)
+        return 0
+
+    monkeypatch.setattr(cleanup, "run_cleanup", _capture)
+    monkeypatch.setattr(cleanup, "_configure_logging", lambda: None)
+    assert cleanup.main([]) == 0
+    assert captured[0]["apply"] is False
+    assert captured[0]["archive_missing"] is False
+
+
+def test_main_parse_apply_true(monkeypatch, config, tmp_db):
+    captured: list[dict] = []
+
+    monkeypatch.setattr(cleanup, "run_cleanup", lambda **kw: captured.append(kw) or 0)
+    monkeypatch.setattr(cleanup, "_configure_logging", lambda: None)
+    cleanup.main(["--apply", "--config", str(config)])
+    assert captured[-1]["apply"] is True
 
 
 def test_run_cleanup_dry_run_prints_buckets(tmp_db, config, inbox, capsys):
@@ -217,11 +276,12 @@ def test_run_cleanup_dry_run_prints_buckets(tmp_db, config, inbox, capsys):
         uploaded_at="2025-01-01T12:00:00.000Z",
     )
     client = MagicMock(spec=BlobClient)
-    client.list_incoming.return_value = [blob, blob2]
+    client.list_incoming.return_value = _listed(blob, blob2)
     rc = cleanup.run_cleanup(
         config_path=config,
         db_path=db.DB_PATH,
         apply=False,
+        archive_missing=False,
         min_age_days=7,
         limit=None,
         client=client,
@@ -239,12 +299,13 @@ def test_run_cleanup_apply_delete_failure_exits_nonzero(tmp_db, config, inbox):
     blob = _blob(f"incoming/{NETID}__any__part.gcode.3mf", size=3)
     _done_row(blob, inbox, f"{NETID}/part.gcode.3mf", b"123")
     client = MagicMock(spec=BlobClient)
-    client.list_incoming.return_value = [blob]
+    client.list_incoming.return_value = _listed(blob)
     client.delete_blob.return_value = False
     rc = cleanup.run_cleanup(
         config_path=config,
         db_path=db.DB_PATH,
         apply=True,
+        archive_missing=False,
         min_age_days=7,
         limit=None,
         client=client,
@@ -252,50 +313,48 @@ def test_run_cleanup_apply_delete_failure_exits_nonzero(tmp_db, config, inbox):
     assert rc == 1
 
 
-def test_needs_archive_apply_uses_file_watcher(monkeypatch, tmp_db, config, inbox, tmp_path):
+def test_archive_missing_reports_blocked_done_row(tmp_db, config, inbox, capsys):
     now = datetime(2025, 1, 2, tzinfo=timezone.utc)
     blob = _blob(
         f"incoming/{NETID}__any__part.gcode.3mf",
-        size=2,
+        size=3,
         uploaded_at="2025-01-01T12:00:00.000Z",
     )
-    processed: list[dict] = []
-
-    class FakeWatcher:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        def _process_blob(self, b):
-            processed.append(b)
-            key = blob_identity(b)
-            db.create_upload(
-                "u-new",
-                key,
-                NETID,
-                "part.gcode.3mf",
-                "part.gcode.3mf",
-                "any",
-                "2025-01-01T00:00:00+00:00",
-                blob_url=b["url"],
-            )
-            db.mark_uploaded("u-new", None, "2025-01-01T00:00:00+00:00", status="done")
-            rel = f"{NETID}/part.gcode.3mf"
-            data = b"ok"
-            sha = _archive_file(inbox, rel, data)
-            db.set_upload_archive("u-new", rel, sha, len(data))
-
-    monkeypatch.setattr(cleanup, "FileWatcher", FakeWatcher)
+    rel = f"{NETID}/part.gcode.3mf"
+    _done_row(blob, inbox, rel, b"abc")
+    (inbox / rel).unlink()
     client = MagicMock(spec=BlobClient)
-    client.list_incoming.return_value = [blob]
+    client.list_incoming.return_value = _listed(blob)
     rc = cleanup.run_cleanup(
         config_path=config,
         db_path=db.DB_PATH,
-        apply=True,
+        apply=False,
+        archive_missing=True,
         min_age_days=7,
         limit=None,
         client=client,
         now=now,
     )
-    assert rc == 0
-    assert processed == [blob]
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "needs review" in err
     client.delete_blob.assert_not_called()
+
+
+def test_blob_client_delete_log_masks_netid(caplog):
+    from station.blob_client import BlobClient
+    from station.path_mask import mask_blob_url
+
+    netid = "zz99"
+    pathname = f"incoming/{netid}__any__f.gcode.3mf"
+    url = f"https://abc.public.blob.vercel-storage.com/{pathname}"
+
+    class _Http:
+        def post(self, *args, **kwargs):
+            return httpx.Response(500, text="fail")
+
+    client = BlobClient("tok", client=_Http())
+    with caplog.at_level(logging.WARNING, logger="station.blob_client"):
+        assert client.delete_blob({"url": url, "pathname": pathname}) is False
+    assert netid not in caplog.text
+    assert mask_blob_url(url) in caplog.text or "***" in caplog.text

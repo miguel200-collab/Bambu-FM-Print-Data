@@ -1,17 +1,18 @@
 """
 blob_cleanup.py — Safe Vercel Blob cleanup for blobs still under ``incoming/``.
 
-Lists every blob in the store, classifies it into buckets, and (with ``--apply``)
-deletes only blobs that pass archive verification. Never deletes unverified files.
+Lists every blob in the store, classifies it into buckets, and optionally acts
+on them. Never deletes unverified files.
 
     python -m analysis.blob_cleanup              # dry-run (default)
     python -m analysis.blob_cleanup --apply      # delete READY_TO_DELETE only
     python -m analysis.blob_cleanup --apply --limit 5
+    python -m analysis.blob_cleanup --archive-missing   # download/archive NEEDS_ARCHIVE
+                                                          # (deletes only after verify)
 
-NEEDS_ARCHIVE with ``--apply`` runs the same ``FileWatcher._process_blob`` path the
-station uses (download → inbox archive → hash → blob delete), with no printer
-available so printer push is skipped (non-fatal). The daemon does not need to be
-running; config comes from ``config.json`` like ``main.py``.
+``--apply`` never archives or deletes NEEDS_ARCHIVE blobs. Use ``--archive-missing``
+for that path; blob delete there runs only when ``verify_archived_upload`` passes
+(blob size, ``archive_file_size``, on-disk size, sha256).
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ import database as db  # noqa: E402
 from station.archive_verify import verify_archived_upload  # noqa: E402
 from station.blob_client import BlobClient  # noqa: E402
 from station.file_watcher import FileWatcher, blob_identity  # noqa: E402
+from station.path_mask import mask_pathname  # noqa: E402
 
 log = logging.getLogger("analysis.blob_cleanup")
 
@@ -76,17 +78,6 @@ def _load_web_config(config_path: Path) -> dict:
     return web
 
 
-def mask_pathname(pathname: str) -> str:
-    """Mask the student NetID segment in ``incoming/<netid>__...``."""
-    if not pathname.startswith("incoming/"):
-        return pathname
-    body = pathname[len("incoming/") :]
-    parts = body.split("__", 2)
-    if parts:
-        parts[0] = "***"
-    return "incoming/" + "__".join(parts)
-
-
 def _parse_ts(value: str) -> Optional[datetime]:
     try:
         if value.endswith("Z"):
@@ -99,14 +90,18 @@ def _parse_ts(value: str) -> Optional[datetime]:
         return None
 
 
-def _blob_size_bytes(blob: dict) -> int:
-    raw = blob.get("size")
-    if raw is None:
-        return 0
+def _optional_blob_size(blob: dict) -> Optional[int]:
+    if "size" not in blob:
+        return None
     try:
-        return int(raw)
+        return int(blob["size"])
     except (TypeError, ValueError):
-        return 0
+        return None
+
+
+def _blob_size_bytes(blob: dict) -> int:
+    size = _optional_blob_size(blob)
+    return size if size is not None else 0
 
 
 def blob_age_days(blob: dict, now: datetime, *, row: Optional[sqlite3.Row] = None) -> float:
@@ -125,14 +120,12 @@ def classify_blob(
     min_age_days: float,
     now: datetime,
 ) -> tuple[str, Optional[str], str]:
-    """
-    Return (bucket, upload_id for done row if any, verify_reason).
-    """
+    """Return (bucket, upload_id for done row if any, verify_reason)."""
     key = blob_identity(blob)
     done = db.done_upload_for_blob_key(key)
     latest = db.latest_upload_row_for_blob_key(key)
     age = blob_age_days(blob, now, row=latest)
-    blob_size = _blob_size_bytes(blob) or None
+    blob_size = _optional_blob_size(blob)
 
     verify_ok = False
     verify_reason = "no done upload row"
@@ -150,6 +143,19 @@ def classify_blob(
     if age >= min_age_days and (failed or unverifiable):
         return STUCK_ORPHAN, upload_id, verify_reason
     return NEEDS_ARCHIVE, upload_id, verify_reason
+
+
+def blocked_done_without_valid_archive(blob: dict, inbox_dir: Path) -> Optional[str]:
+    """If a done row exists but fails verification, return the reason (re-archive blocked)."""
+    done = db.done_upload_for_blob_key(blob_identity(blob))
+    if done is None:
+        return None
+    ok, reason = verify_archived_upload(
+        inbox_dir, done, blob_byte_size=_optional_blob_size(blob)
+    )
+    if ok:
+        return None
+    return reason
 
 
 def build_plan(
@@ -208,10 +214,18 @@ def apply_ready_deletes(
     *,
     limit: Optional[int],
 ) -> list[str]:
-    """Delete verified blobs only. Returns list of error messages."""
+    """Delete verified READY_TO_DELETE blobs only."""
     errors: list[str] = []
     count = 0
     for entry in entries:
+        if entry.bucket != READY_TO_DELETE:
+            msg = (
+                f"refusing delete for {mask_pathname(entry.blob.get('pathname', '?'))}: "
+                f"bucket is {entry.bucket}"
+            )
+            log.error(msg)
+            errors.append(msg)
+            continue
         if limit is not None and count >= limit:
             break
         blob = entry.blob
@@ -225,7 +239,7 @@ def apply_ready_deletes(
         ok, reason = verify_archived_upload(
             inbox_dir,
             done,
-            blob_byte_size=_blob_size_bytes(blob) or None,
+            blob_byte_size=_optional_blob_size(blob),
         )
         if not ok:
             msg = (
@@ -250,15 +264,16 @@ def apply_ready_deletes(
     return errors
 
 
-def apply_needs_archive(
+def apply_archive_missing(
     token: str,
     base_dir: Path,
     inbox_dir: Path,
+    client: BlobClient,
     entries: list[BlobEntry],
     *,
     limit: Optional[int],
 ) -> list[str]:
-    """Process blobs through FileWatcher (archive path). Returns error messages."""
+    """Archive NEEDS_ARCHIVE blobs; delete only when post-archive verify passes."""
     errors: list[str] = []
     watcher = FileWatcher(
         blob_token=token,
@@ -267,15 +282,48 @@ def apply_needs_archive(
         inbox_dir=inbox_dir,
         poll_interval=0.0,
     )
+    delete_calls: list[dict] = []
+
+    def _verified_delete_only(_upload_id: str, blob: dict) -> None:
+        done = db.done_upload_for_blob_key(blob_identity(blob))
+        if done is None:
+            return
+        ok, reason = verify_archived_upload(
+            inbox_dir, done, blob_byte_size=_optional_blob_size(blob)
+        )
+        if not ok:
+            log.error(
+                "archive-missing: skip delete for %s (%s)",
+                mask_pathname(blob.get("pathname", "")),
+                reason,
+            )
+            return
+        if client.delete_blob(blob):
+            db.set_blob_deleted(done["upload_id"], True)
+            delete_calls.append(blob)
+
+    watcher._delete_blob_safely = _verified_delete_only  # type: ignore[assignment]
     count = 0
     for entry in entries:
+        if entry.bucket != NEEDS_ARCHIVE:
+            continue
         if limit is not None and count >= limit:
             break
-        pathname = entry.blob.get("pathname", "?")
+        blob = entry.blob
+        pathname = blob.get("pathname", "?")
+        blocked = blocked_done_without_valid_archive(blob, inbox_dir)
+        if blocked:
+            msg = (
+                f"needs review {mask_pathname(pathname)}: done upload but archive invalid "
+                f"({blocked})"
+            )
+            log.error(msg)
+            errors.append(msg)
+            continue
         try:
-            log.info("Blob cleanup archiving %s via FileWatcher", mask_pathname(pathname))
-            watcher._process_blob(entry.blob)  # noqa: SLF001 — intentional reuse
-            row = db.latest_upload_row_for_blob_key(blob_identity(entry.blob))
+            log.info("Blob cleanup archive-missing %s", mask_pathname(pathname))
+            watcher._process_blob(blob)  # noqa: SLF001
+            row = db.latest_upload_row_for_blob_key(blob_identity(blob))
             if row is None or row["upload_status"] != "done":
                 msg = f"archive pass did not finish: {mask_pathname(pathname)}"
                 log.error(msg)
@@ -286,6 +334,7 @@ def apply_needs_archive(
             msg = f"archive failed for {mask_pathname(pathname)}: {exc}"
             log.exception(msg)
             errors.append(msg)
+    watcher._archive_missing_delete_calls = delete_calls  # type: ignore[attr-defined]
     return errors
 
 
@@ -294,6 +343,7 @@ def run_cleanup(
     config_path: Path,
     db_path: Optional[Path],
     apply: bool,
+    archive_missing: bool,
     min_age_days: float,
     limit: Optional[int],
     client: Optional[BlobClient] = None,
@@ -309,25 +359,26 @@ def run_cleanup(
     base_dir = config_path.parent
 
     blob_client = client or BlobClient(token)
-    blobs = blob_client.list_incoming()
-    plan = build_plan(blobs, inbox_dir, min_age_days=min_age_days, now=now)
+    listed = blob_client.list_incoming()
+    plan = build_plan(listed.blobs, inbox_dir, min_age_days=min_age_days, now=now)
 
-    if not apply:
+    if not apply and not archive_missing:
         print_report(plan)
         return 0
 
     errors: list[str] = []
-    ready = plan.by_bucket(READY_TO_DELETE)
-    needs = plan.by_bucket(NEEDS_ARCHIVE)
-    log.info(
-        "Blob cleanup --apply: %d ready to delete, %d need archive",
-        len(ready),
-        len(needs),
-    )
-    errors.extend(apply_ready_deletes(blob_client, inbox_dir, ready, limit=limit))
-    errors.extend(
-        apply_needs_archive(token, base_dir, inbox_dir, needs, limit=limit)
-    )
+    if apply:
+        ready = plan.by_bucket(READY_TO_DELETE)
+        log.info("Blob cleanup --apply: %d ready to delete", len(ready))
+        errors.extend(apply_ready_deletes(blob_client, inbox_dir, ready, limit=limit))
+    if archive_missing:
+        needs = plan.by_bucket(NEEDS_ARCHIVE)
+        log.info("Blob cleanup --archive-missing: %d need archive", len(needs))
+        errors.extend(
+            apply_archive_missing(
+                token, base_dir, inbox_dir, blob_client, needs, limit=limit
+            )
+        )
     if errors:
         for err in errors:
             print(err, file=sys.stderr)
@@ -352,7 +403,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument(
         "--apply",
         action="store_true",
-        help="delete READY_TO_DELETE blobs and archive NEEDS_ARCHIVE (default: dry-run)",
+        help="delete READY_TO_DELETE blobs only (default: dry-run)",
+    )
+    parser.add_argument(
+        "--archive-missing",
+        action="store_true",
+        help="download/archive NEEDS_ARCHIVE blobs (verified delete only; not implied by --apply)",
     )
     parser.add_argument(
         "--min-age-days",
@@ -360,7 +416,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         default=7.0,
         help="age before STUCK_ORPHAN classification (default: 7)",
     )
-    parser.add_argument("--limit", type=int, default=None, help="max --apply actions per category")
+    parser.add_argument("--limit", type=int, default=None, help="max actions per --apply / --archive-missing")
     args = parser.parse_args(argv)
 
     _configure_logging()
@@ -369,6 +425,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             config_path=args.config,
             db_path=args.db,
             apply=args.apply,
+            archive_missing=args.archive_missing,
             min_age_days=args.min_age_days,
             limit=args.limit,
         )

@@ -47,7 +47,7 @@ def system(tmp_db, tmp_path, monkeypatch):
     deleted: list[str] = []
 
     watcher = fw.FileWatcher(blob_token="tok", get_monitors=lambda: [], base_dir=tmp_path, inbox_dir=inbox)
-    monkeypatch.setattr(watcher, "_list_pending_blobs", lambda: [])
+    monkeypatch.setattr(watcher, "_list_pending_blobs", lambda: fw.BlobListResult([], True))
     monkeypatch.setattr(watcher, "_download_blob",
                         lambda blob, dest: dest.write_bytes(payloads[blob["pathname"]]))
     monkeypatch.setattr(watcher, "_delete_blob", lambda blob: deleted.append(blob["pathname"]) or True)

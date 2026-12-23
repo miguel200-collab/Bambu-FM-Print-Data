@@ -138,8 +138,8 @@ _COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
         "config_diff": "TEXT",
         "blob_deleted": "INTEGER",
         "archive_path": "TEXT",
-        "archive_size": "INTEGER",
         "blob_url": "TEXT",
+        "archive_file_size": "INTEGER",
     },
     "file_features": dict(CURATED_COLUMNS),
 }
@@ -391,15 +391,27 @@ def set_upload_archive(
     upload_id: str,
     archive_path: str,
     file_sha256: str,
-    archive_size: Optional[int] = None,
+    archive_file_size: int,
+    *,
+    renamed_filename: Optional[str] = None,
 ) -> None:
-    """Record inbox path (relative to inbox root), size, and hash before blob delete."""
+    """Record inbox path, hash, and size before blob delete (fail-closed retry guards)."""
+    if renamed_filename is not None:
+        sql = """
+            UPDATE uploads
+            SET archive_path = ?, file_sha256 = ?, archive_file_size = ?, renamed_filename = ?
+            WHERE upload_id = ?
+        """
+        args: tuple = (archive_path, file_sha256, archive_file_size, renamed_filename, upload_id)
+    else:
+        sql = """
+            UPDATE uploads
+            SET archive_path = ?, file_sha256 = ?, archive_file_size = ?
+            WHERE upload_id = ?
+        """
+        args = (archive_path, file_sha256, archive_file_size, upload_id)
     with _connect() as conn:
-        conn.execute(
-            "UPDATE uploads SET archive_path = ?, file_sha256 = ?, archive_size = ? "
-            "WHERE upload_id = ?",
-            (archive_path, file_sha256, archive_size, upload_id),
-        )
+        conn.execute(sql, args)
 
 
 def done_upload_for_blob_key(blob_key: str) -> Optional[sqlite3.Row]:
@@ -407,7 +419,7 @@ def done_upload_for_blob_key(blob_key: str) -> Optional[sqlite3.Row]:
     with _connect() as conn:
         return conn.execute(
             """
-            SELECT upload_id, blob_key, blob_url, archive_path, archive_size, file_sha256,
+            SELECT upload_id, blob_key, blob_url, archive_path, archive_file_size, file_sha256,
                    upload_status, received_at, uploaded_at, blob_deleted, error_message
             FROM uploads
             WHERE blob_key = ? AND upload_status = 'done'
@@ -437,7 +449,7 @@ def latest_upload_row_for_blob_key(blob_key: str) -> Optional[sqlite3.Row]:
 def list_uploads_needing_blob_delete() -> list[sqlite3.Row]:
     """Done uploads whose Vercel blob may still exist (for retry passes)."""
     sql = """
-        SELECT upload_id, blob_key, blob_url, archive_path, archive_size, file_sha256,
+        SELECT upload_id, blob_key, blob_url, archive_path, file_sha256, archive_file_size,
                renamed_filename, student_name
         FROM uploads
         WHERE upload_status = 'done'
