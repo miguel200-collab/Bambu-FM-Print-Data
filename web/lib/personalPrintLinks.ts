@@ -112,5 +112,3 @@ export function verifyPersonalPrintToken(
 export function buildPersonalPrintsUrl(baseUrl: string, token: string): string {
   return `${baseUrl.replace(/\/+$/, "")}/my-prints?t=${encodeURIComponent(token)}`;
 }
-
-export { REQUEST_LINK_NEUTRAL_MESSAGE } from "./personalPrintMessages";

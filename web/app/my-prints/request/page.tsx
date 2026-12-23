@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { RequestPersonalLink } from "@/components/RequestPersonalLink";
 import { SiteTopbar } from "@/components/SiteTopbar";
-import { getSiteLegalConfig } from "@/lib/siteLegal";
+import { buildRequestLinkNeutralMessage, getSiteLegalConfig } from "@/lib/siteLegal";
 import { personalPrintLinksEnabled } from "@/lib/personalPrintLinks";
 
 export const dynamic = "force-dynamic";
@@ -46,6 +46,7 @@ export default function RequestPersonalLinkPage() {
             <RequestPersonalLink
               studentIdLabel={legal.studentIdLabel}
               emailDomain={legal.printFinishedEmailDomain}
+              neutralMessageFallback={buildRequestLinkNeutralMessage(legal)}
             />
           )}
         </section>
