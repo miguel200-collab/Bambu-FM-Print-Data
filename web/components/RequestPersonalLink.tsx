@@ -1,14 +1,17 @@
 "use client";
 
 import { useState } from "react";
-import { REQUEST_LINK_NEUTRAL_MESSAGE } from "@/lib/personalPrintMessages";
-
 type Props = {
   studentIdLabel: string;
   emailDomain: string;
+  neutralMessageFallback: string;
 };
 
-export function RequestPersonalLink({ studentIdLabel, emailDomain }: Props) {
+export function RequestPersonalLink({
+  studentIdLabel,
+  emailDomain,
+  neutralMessageFallback,
+}: Props) {
   const [netid, setNetid] = useState("");
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
@@ -32,7 +35,7 @@ export function RequestPersonalLink({ studentIdLabel, emailDomain }: Props) {
         setError(data.error ?? "Could not send a link.");
         return;
       }
-      setMessage(data.message ?? REQUEST_LINK_NEUTRAL_MESSAGE);
+      setMessage(data.message ?? neutralMessageFallback);
     } catch {
       setError("Could not reach the server. Try again.");
     } finally {

@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { PrivacyQuestionsContact } from "@/components/LegalContact";
+import { PrivacyDeletionContact, PrivacyQuestionsContact } from "@/components/LegalContact";
 import type { SiteLegalConfig } from "@/lib/siteLegal";
 
 function baseConfig(overrides: Partial<SiteLegalConfig>): SiteLegalConfig {
@@ -39,6 +39,28 @@ function baseConfig(overrides: Partial<SiteLegalConfig>): SiteLegalConfig {
     ...overrides,
   };
 }
+
+describe("PrivacyDeletionContact", () => {
+  it("renders a mailto link when contact email is set", () => {
+    const html = renderToStaticMarkup(
+      createElement(PrivacyDeletionContact, {
+        config: baseConfig({ contactEmail: "fablab@example.edu" }),
+      }),
+    );
+    expect(html).toContain('href="mailto:fablab@example.edu"');
+    expect(html).not.toContain("in person at the lab");
+  });
+
+  it("renders in-person deletion instructions when contact email is empty", () => {
+    const html = renderToStaticMarkup(
+      createElement(PrivacyDeletionContact, {
+        config: baseConfig({ contactEmail: "" }),
+      }),
+    );
+    expect(html).toContain("in person at the lab");
+    expect(html).not.toContain("mailto:");
+  });
+});
 
 describe("PrivacyQuestionsContact", () => {
   it("renders a mailto link when SITE_CONTACT_EMAIL is set", () => {
