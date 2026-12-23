@@ -49,8 +49,16 @@ def good_3mf_bytes(tmp_path, **kw) -> bytes:
     return build_3mf(tmp_path / "payload.gcode.3mf", **kw).read_bytes()
 
 
-def blob(name="ab123", target="any", filename="bracket.gcode.3mf"):
-    return {"pathname": f"incoming/{name}__{target}__{filename}", "url": "https://blob/x"}
+def blob_url(suffix: str = "x") -> str:
+    return f"https://store123.public.blob.vercel-storage.com/{suffix}"
+
+
+def blob(name="ab123", target="any", filename="bracket.gcode.3mf", url: str | None = None):
+    pathname = f"incoming/{name}__{target}__{filename}"
+    return {
+        "pathname": pathname,
+        "url": url or blob_url(pathname),
+    }
 
 
 def upload_row():
@@ -66,6 +74,12 @@ def test_parse_pathname():
     assert p("incoming/") == ("anon", "any", "submission.gcode.3mf")
     # the filename may itself contain "__"
     assert p("incoming/a__any__x__y.gcode.3mf") == ("a", "any", "x__y.gcode.3mf")
+    # Vercel addRandomSuffix on the filename segment (old pathnames still parse)
+    assert p("incoming/ab123__any__bracket-randomsuffix.gcode.3mf") == (
+        "ab123",
+        "any",
+        "bracket.gcode.3mf",
+    )
 
 
 @pytest.mark.parametrize("name,expected", [
@@ -124,7 +138,8 @@ def test_feature_extraction_crash_never_blocks_archive_or_blob_deletion(harness,
     assert harness.deleted == [blob()]
     row = upload_row()
     assert row["upload_status"] == "done"          # still a successful submission
-    assert row["file_sha256"] is None              # but no features recorded
+    assert row["file_sha256"]                      # archived hash recorded before delete
+    assert row["design_family_id"] is None         # feature pipeline did not complete
 
 
 def test_database_failure_while_recording_features_is_non_fatal(harness, monkeypatch):
@@ -242,8 +257,10 @@ def test_download_sends_bearer_and_prefers_the_signed_url(plain, mock_http, tmp_
     seen = []
     mock_http(lambda req: seen.append(req) or httpx.Response(200, content=b"PK\x03\x04payload"))
     dest = tmp_path / "out.bin"
-    plain._download_blob({"url": "https://private.blob/x", "downloadUrl": "https://signed.blob/x?sig=1"}, dest)
-    assert str(seen[0].url) == "https://signed.blob/x?sig=1"
+    plain_url = "https://abc.private.blob.vercel-storage.com/incoming/x"
+    signed_url = "https://abc.private.blob.vercel-storage.com/incoming/x?sig=1"
+    plain._download_blob({"url": plain_url, "downloadUrl": signed_url}, dest)
+    assert str(seen[0].url) == signed_url
     assert seen[0].headers["authorization"] == "Bearer tok"
     assert dest.read_bytes() == b"PK\x03\x04payload"
 
@@ -257,7 +274,7 @@ def test_download_falls_back_to_the_plain_url_with_bearer_auth(plain, mock_http,
 
     mock_http(handler)
     dest = tmp_path / "out.bin"
-    plain._download_blob({"url": "https://private.blob/x"}, dest)
+    plain._download_blob({"url": "https://abc.private.blob.vercel-storage.com/incoming/x"}, dest)
     assert dest.read_bytes() == b"data"
 
 
@@ -265,14 +282,15 @@ def test_download_streams_files_larger_than_one_chunk(plain, mock_http, tmp_path
     big = b"x" * (fw._CHUNK * 2 + 123)
     mock_http(lambda req: httpx.Response(200, content=big))
     dest = tmp_path / "big.bin"
-    plain._download_blob({"url": "https://b/x"}, dest)
+    good = blob_url("dl")
+    plain._download_blob({"url": good, "downloadUrl": good}, dest)
     assert dest.stat().st_size == len(big)
 
 
 def test_download_errors(plain, mock_http, tmp_path):
     mock_http(lambda req: httpx.Response(403))
     with pytest.raises(httpx.HTTPStatusError):
-        plain._download_blob({"url": "https://b/x"}, tmp_path / "o")
+        plain._download_blob({"url": blob_url("bad")}, tmp_path / "o")
     with pytest.raises(fw.printer_uploader.UploadError):
         plain._download_blob({}, tmp_path / "o")
 
@@ -301,6 +319,7 @@ def test_list_pending_blobs_paginates_with_bearer_and_prefix(plain, mock_http):
     mock_http(handler)
     assert [b["pathname"] for b in plain._list_pending_blobs()] == ["incoming/a", "incoming/b"]
     assert all(r.headers["authorization"] == "Bearer tok" for r in seen)
+    assert all(r.headers["x-api-version"] == "12" for r in seen)
     assert seen[0].url.params["prefix"] == "incoming/"
     assert seen[1].url.params["cursor"] == "c1"
 
@@ -327,23 +346,28 @@ def test_list_pending_blobs_caps_pages(plain, mock_http):
     assert len(calls) == 10
 
 
-def test_delete_blob_sends_authenticated_delete(plain, mock_http):
+def test_delete_blob_sends_authenticated_post_delete(plain, mock_http):
     seen = []
+    url = blob_url("incoming/x")
     mock_http(lambda req: seen.append(req) or httpx.Response(200))
-    plain._delete_blob({"url": "https://b/x", "pathname": "incoming/x"})
+    plain._delete_blob({"url": url, "pathname": "incoming/x"})
     (req,) = seen
-    assert req.method == "DELETE" and req.headers["authorization"] == "Bearer tok"
+    assert req.method == "POST" and str(req.url) == "https://blob.vercel-storage.com/delete"
+    assert req.headers["authorization"] == "Bearer tok"
+    assert req.headers["x-api-version"] == "12"
+    assert req.headers["content-type"] == "application/json"
     import json as _json
-    assert _json.loads(req.content) == {"urls": ["https://b/x"]}
+    assert _json.loads(req.content) == {"urls": [url]}
 
 
 def test_delete_blob_without_url_does_nothing_and_failure_only_warns(plain, mock_http, caplog):
     seen = []
+    url = blob_url("warn")
     mock_http(lambda req: seen.append(req) or httpx.Response(500))
     plain._delete_blob({"pathname": "incoming/x"})
     assert seen == []
     with caplog.at_level("WARNING", logger="station.file_watcher"):
-        plain._delete_blob({"url": "https://b/x"})              # does not raise
+        plain._delete_blob({"url": url})              # does not raise
     assert "Blob delete returned HTTP 500" in caplog.text
 
 
@@ -426,23 +450,27 @@ def test_a_failed_blob_is_retried_later(harness):
     assert (harness.inbox / "ab123" / "ab123_bracket.gcode.3mf").exists()
 
 
-def test_reupload_of_the_same_name_replaces_the_archived_copy(harness, monkeypatch):
+def test_reupload_of_the_same_name_keeps_both_archives_when_different(harness, monkeypatch):
     """
-    Regression: the blob is deleted after processing, so re-exporting the SAME file
-    name later is a NEW upload at the same pathname. It used to be dropped forever.
+    A new upload with the same logical filename is a distinct blob (unique URL /
+    pathname). The inbox keeps both files when the bytes differ.
     """
-    monkeypatch.setattr(fw, "_DUPLICATE_WINDOW_S", 0.0)       # "some time later"
     harness.payload = good_3mf_bytes(harness.tmp_path, names=["A"])
-    harness.watcher._process_blob(blob())
+    first_b = blob(url=blob_url("first"))
+    harness.watcher._process_blob(first_b)
     first_bytes = harness.payload
     harness.payload = good_3mf_bytes(harness.tmp_path, names=["A"], config_overrides={"wall_loops": "6"})
-    harness.watcher._process_blob(blob())
+    second_b = blob(url=blob_url("second"))
+    harness.watcher._process_blob(second_b)
 
-    archived = harness.inbox / "ab123" / "ab123_bracket.gcode.3mf"
-    assert archived.read_bytes() == harness.payload != first_bytes
+    primary = harness.inbox / "ab123" / "ab123_bracket.gcode.3mf"
+    assert primary.read_bytes() == first_bytes
+    suffixed = list((harness.inbox / "ab123").glob("ab123_bracket_*.gcode.3mf"))
+    assert len(suffixed) == 1
+    assert suffixed[0].read_bytes() == harness.payload
     rows = db.list_recent_uploads(10)
     assert [r["upload_status"] for r in rows] == ["done", "done"]
-    assert harness.deleted == [blob(), blob()]                 # both blobs were cleaned up
+    assert harness.deleted == [first_b, second_b]
 
 
 def test_duplicate_notification_right_after_completion_is_ignored(harness):
@@ -456,7 +484,6 @@ def test_duplicate_notification_right_after_completion_is_ignored(harness):
 
 def test_blob_that_could_not_be_deleted_is_never_reprocessed(harness, monkeypatch):
     """Same object still listed (delete failed): re-archiving it would create duplicates."""
-    monkeypatch.setattr(fw, "_DUPLICATE_WINDOW_S", 0.0)
     harness.watcher._delete_blob = lambda b: False
     harness.payload = good_3mf_bytes(harness.tmp_path)
     harness.watcher._process_blob(blob())
@@ -521,7 +548,7 @@ HOSTILE = [
 @pytest.mark.parametrize("pathname", HOSTILE)
 def test_hostile_pathnames_can_never_write_outside_the_inbox(harness, pathname):
     harness.payload = good_3mf_bytes(harness.tmp_path)
-    harness.watcher._process_blob({"pathname": pathname, "url": "https://b/x"})
+    harness.watcher._process_blob({"pathname": pathname, "url": blob_url(pathname)})
 
     allowed = {"inbox", "incoming", "payload.gcode.3mf"}
     stray = {p.name for p in harness.tmp_path.iterdir() if p.name not in allowed and not p.name.startswith("test_dataset")}
@@ -551,8 +578,10 @@ def wait_for(predicate, timeout=3.0):
 
 def test_startup_catch_up_enqueues_only_unprocessed_blobs(plain, monkeypatch):
     done = blob(filename="old.gcode.3mf")
-    db.create_upload("u-old", done["pathname"], "ab123", "old", "ab123_old.gcode.3mf", "any",
-                     "2026-10-01T00:00:00+00:00")
+    db.create_upload(
+        "u-old", fw.blob_identity(done), "ab123", "old", "ab123_old.gcode.3mf", "any",
+        "2026-10-01T00:00:00+00:00", blob_url=done["url"],
+    )
     db.mark_uploaded("u-old", None, "2026-10-01T00:00:00+00:00", status="done")
     new = blob(filename="new.gcode.3mf")
     processed, got_new = [], threading.Event()
@@ -603,13 +632,59 @@ def test_a_crashing_blob_never_kills_the_worker(plain, monkeypatch):
 
 def test_fallback_poll_enqueues_pending_blobs_that_are_not_done(plain, monkeypatch):
     done = blob(filename="old.gcode.3mf")
-    db.create_upload("u-old", done["pathname"], "ab123", "old", "ab123_old.gcode.3mf", "any", "2026-10-01T00:00:00+00:00")
+    db.create_upload(
+        "u-old", fw.blob_identity(done), "ab123", "old", "ab123_old.gcode.3mf", "any",
+        "2026-10-01T00:00:00+00:00", blob_url=done["url"],
+    )
     db.mark_uploaded("u-old", None, "2026-10-01T00:00:00+00:00", status="done")
     new = blob(filename="new.gcode.3mf")
     monkeypatch.setattr(plain, "_list_pending_blobs", lambda: [done, new])
     plain._fallback_poll()
     assert plain._queue.get_nowait() == new
     assert plain._queue.empty()
+
+
+def test_download_rejects_non_vercel_url(plain, tmp_path):
+    with pytest.raises(fw.printer_uploader.UploadError, match="not an allowed"):
+        plain._download_blob({"url": "https://evil.com/steal"}, tmp_path / "o")
+
+
+def test_retry_pending_delete_marks_unlisted_blob_deleted(harness, monkeypatch):
+    b = blob(url=blob_url("retry"))
+    harness.watcher._delete_blob = lambda blob: False
+    harness.payload = good_3mf_bytes(harness.tmp_path)
+    harness.watcher._process_blob(b)
+    assert upload_row()["blob_deleted"] == 0
+    harness.watcher._retry_pending_deletes([])
+    assert upload_row()["blob_deleted"] == 1
+
+
+def test_retry_pending_delete_retries_listed_blob(harness, monkeypatch):
+    calls = []
+    b = blob(url=blob_url("listed"))
+    harness.watcher._delete_blob = lambda blob: calls.append(blob) or False
+    harness.payload = good_3mf_bytes(harness.tmp_path)
+    harness.watcher._process_blob(b)
+    harness.watcher._delete_blob = lambda blob: calls.append(blob) or True
+    harness.watcher._retry_pending_deletes([b])
+    assert upload_row()["blob_deleted"] == 1
+    assert len(calls) == 2
+
+
+def test_new_upload_same_pathname_after_failed_delete(harness, monkeypatch):
+    """Different blob URL at the same pathname must not be blocked by blob_deleted=0."""
+    pathname = "incoming/ab123__any__bracket.gcode.3mf"
+    b1 = {"pathname": pathname, "url": blob_url("old")}
+    harness.watcher._delete_blob = lambda blob: False
+    harness.payload = good_3mf_bytes(harness.tmp_path)
+    harness.watcher._process_blob(b1)
+    b2 = {"pathname": pathname, "url": blob_url("new")}
+    harness.watcher._delete_blob = lambda blob: True
+    harness.payload = good_3mf_bytes(
+        harness.tmp_path, config_overrides={"wall_loops": "9"},
+    )
+    harness.watcher._process_blob(b2)
+    assert len(db.list_recent_uploads(10)) == 2
 
 
 def test_startup_catch_up_failure_does_not_prevent_startup(plain, monkeypatch):

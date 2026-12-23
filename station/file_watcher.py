@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import re
 import threading
 import time
 import uuid
@@ -57,26 +58,42 @@ import httpx
 import database as db
 from mqtt_listener import PrinterMonitor
 from station import gcode_features, printer_uploader
-from station.matching import parse_ts, sanitize_name
+from station.blob_urls import is_allowed_blob_url
+from station.matching import sanitize_name
 
 log = logging.getLogger(__name__)
 
 _BLOB_BASE = "https://blob.vercel-storage.com"
+_BLOB_DELETE_URL = f"{_BLOB_BASE}/delete"
+_BLOB_API_VERSION = "12"
 _POLL_INTERVAL_S = 10.0
+# Random suffix inserted before .gcode.3mf when the upload route uses addRandomSuffix.
+_VERCEL_RANDOM_SUFFIX = re.compile(r"-[A-Za-z0-9][A-Za-z0-9_-]{3,}(?=\.gcode\.3mf$)", re.IGNORECASE)
 _CHUNK = 5 * 1024 * 1024
 _TIMEOUT = httpx.Timeout(connect=10.0, read=120.0, write=120.0, pool=10.0)
-# A completed upload whose blob WAS deleted still suppresses a notification for the
-# same pathname for this long after it FINISHED (queue duplicates / list lag).
-# After that, the same pathname is a new upload.
-_DUPLICATE_WINDOW_S = 30.0
-
-
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
 # Shared with the offline backfill so both agree on a student's inbox folder.
 _sanitize = sanitize_name
+
+
+def blob_identity(blob: dict) -> str:
+    """Stable key for dedupe: prefer the blob URL, else pathname + list metadata."""
+    url = blob.get("url")
+    if url:
+        return f"url:{url}"
+    pathname = blob.get("pathname", "")
+    uploaded = blob.get("uploadedAt") or ""
+    etag = blob.get("etag") or ""
+    if uploaded or etag:
+        return f"path:{pathname}|{uploaded}|{etag}"
+    return f"path:{pathname}"
+
+
+def _strip_vercel_random_suffix(filename: str) -> str:
+    return _VERCEL_RANDOM_SUFFIX.sub("", filename)
 
 
 def _normalize_gcode_name(name: str) -> str:
@@ -142,8 +159,9 @@ class FileWatcher:
         # webhook was missed). This is the only `list` we do at startup.
         try:
             pending = self._list_pending_blobs()
+            self._retry_pending_deletes(pending)
             for blob in pending:
-                if self._already_processed(blob.get("pathname", "")):
+                if self._already_processed(blob):
                     continue
                 self._queue.put(blob)
             if pending:
@@ -206,13 +224,14 @@ class FileWatcher:
     def _fallback_poll(self) -> None:
         """Rare safety-net list. Enqueues any pending blobs not already handled."""
         blobs = self._list_pending_blobs()
+        self._retry_pending_deletes(blobs)
         if not blobs:
             return
         log.info("FileWatcher fallback: %d pending blob(s).", len(blobs))
         for blob in blobs:
             if self._stop_event.is_set():
                 return
-            if self._already_processed(blob.get("pathname", "")):
+            if self._already_processed(blob):
                 continue
             self._queue.put(blob)
 
@@ -220,9 +239,18 @@ class FileWatcher:
     # Vercel Blob REST API
     # ------------------------------------------------------------------
 
+    def _blob_auth_headers(self, *, json_body: bool = False) -> dict[str, str]:
+        headers = {
+            "authorization": f"Bearer {self._token}",
+            "x-api-version": _BLOB_API_VERSION,
+        }
+        if json_body:
+            headers["content-type"] = "application/json"
+        return headers
+
     def _list_pending_blobs(self) -> list[dict]:
         """List blobs under the 'incoming/' prefix via the Vercel Blob REST API."""
-        headers = {"authorization": f"Bearer {self._token}"}
+        headers = self._blob_auth_headers()
         params = {"prefix": "incoming/", "limit": "100"}
         out: list[dict] = []
         cursor: Optional[str] = None
@@ -250,7 +278,9 @@ class FileWatcher:
         url = blob.get("downloadUrl") or blob.get("url")
         if not url:
             raise printer_uploader.UploadError("blob has no download url")
-        headers = {"authorization": f"Bearer {self._token}"}
+        if not is_allowed_blob_url(url):
+            raise printer_uploader.UploadError("blob download url is not an allowed Vercel Blob URL")
+        headers = self._blob_auth_headers()
         with httpx.Client(timeout=_TIMEOUT) as client:
             with client.stream("GET", url, headers=headers) as resp:
                 resp.raise_for_status()
@@ -261,17 +291,69 @@ class FileWatcher:
     def _delete_blob(self, blob: dict) -> bool:
         """Delete the blob from Vercel. Returns True only if it is confirmed gone."""
         url = blob.get("url")
-        if not url:
+        if not url or not is_allowed_blob_url(url):
             return False
-        headers = {"authorization": f"Bearer {self._token}", "content-type": "application/json"}
+        headers = self._blob_auth_headers(json_body=True)
         with httpx.Client(timeout=_TIMEOUT) as client:
-            resp = client.request(
-                "DELETE", _BLOB_BASE, headers=headers, json={"urls": [url]}
+            resp = client.post(
+                _BLOB_DELETE_URL, headers=headers, json={"urls": [url]}
             )
-        if resp.status_code not in (200, 204):
-            log.warning("Blob delete returned HTTP %d for %s", resp.status_code, url)
-            return False
-        return True
+        if resp.status_code in (200, 204):
+            return True
+        if resp.status_code == 404:
+            return True
+        log.warning(
+            "Blob delete returned HTTP %d for %s: %s",
+            resp.status_code,
+            url,
+            resp.text[:300],
+        )
+        return False
+
+    def _retry_pending_deletes(self, listed_blobs: list[dict]) -> None:
+        """Retry blob deletes for archived uploads that still show blob_deleted=0."""
+        listed_urls = {b["url"] for b in listed_blobs if b.get("url")}
+        for row in db.list_uploads_needing_blob_delete():
+            if self._stop_event.is_set():
+                return
+            upload_id = row["upload_id"]
+            blob_url = row["blob_url"]
+            archive_rel = row["archive_path"]
+            if not blob_url:
+                continue
+            if blob_url not in listed_urls:
+                log.info(
+                    "Blob delete retry: %s no longer listed; marking deleted.",
+                    blob_url,
+                )
+                db.set_blob_deleted(upload_id, True)
+                continue
+            if not archive_rel:
+                log.warning(
+                    "Blob delete retry: upload %s has no archive_path; skipping.",
+                    upload_id,
+                )
+                continue
+            archive = self._inbox / archive_rel
+            if not archive.is_file():
+                log.warning(
+                    "Blob delete retry: archive missing for upload %s (%s); skipping.",
+                    upload_id,
+                    archive_rel,
+                )
+                continue
+            sha256 = gcode_features.sha256_file(archive)
+            expected = row["file_sha256"]
+            if expected and expected != sha256:
+                log.error(
+                    "Blob delete retry: sha256 mismatch for upload %s; skipping delete.",
+                    upload_id,
+                )
+                continue
+            deleted = self._delete_blob({"url": blob_url})
+            if deleted:
+                log.info("Blob delete retry succeeded for upload %s", upload_id)
+            db.set_blob_deleted(upload_id, deleted)
 
     def _delete_blob_safely(self, upload_id: str, blob: dict) -> None:
         """
@@ -293,11 +375,11 @@ class FileWatcher:
 
     def _process_blob(self, blob: dict) -> None:
         pathname: str = blob.get("pathname", "")
-        blob_key = pathname
+        blob_key = blob_identity(blob)
 
         # Skip if we've already handled this blob (it might still be listing
         # before the delete propagates).
-        if self._already_processed(blob_key):
+        if self._already_processed(blob):
             return
 
         name, target_serial, original_filename = self._parse_pathname(pathname)
@@ -320,6 +402,7 @@ class FileWatcher:
             target_printer=target_serial,
             received_at=received_at,
             upload_status="pending",
+            blob_url=blob.get("url"),
         )
 
         try:
@@ -367,23 +450,26 @@ class FileWatcher:
             #    the other order loses the submission if the archive step fails.
             student_folder = self._inbox / _sanitize(name)
             student_folder.mkdir(parents=True, exist_ok=True)
-            archive = student_folder / renamed
+            archive = self._pick_archive_path(student_folder, renamed, local_path)
             local_path.replace(archive)
             log.info(
                 "Archived %s (target %s) to %s", renamed, printer_name, archive
             )
+            file_sha256 = gcode_features.sha256_file(archive)
+            archive_rel = f"{student_folder.name}/{archive.name}"
             db.mark_uploaded(
                 upload_id=upload_id,
                 printer_serial=printer_serial,
                 uploaded_at=_now(),
                 status="done",
             )
+            db.set_upload_archive(upload_id, archive_rel, file_sha256)
             # 2. Delete the blob (non-fatal; the outcome is recorded so a blob that
             #    could not be deleted is not mistaken for a NEW upload later).
             self._delete_blob_safely(upload_id, blob)
             # 3. Research data: extract slicer settings + design family. Strictly
             #    non-fatal — the archive above already happened.
-            self._record_features(upload_id, archive)
+            self._record_features(upload_id, archive, file_sha256=file_sha256)
 
         except Exception as exc:
             log.error("Upload failed for %s: %s", pathname, exc)
@@ -414,8 +500,21 @@ class FileWatcher:
         except OSError:
             return False
 
+    def _pick_archive_path(self, student_folder: Path, renamed: str, local_path: Path) -> Path:
+        archive = student_folder / renamed
+        if not archive.exists():
+            return archive
+        existing_sha = gcode_features.sha256_file(archive)
+        new_sha = gcode_features.sha256_file(local_path)
+        if existing_sha == new_sha:
+            return archive
+        stem = renamed[: -len(".gcode.3mf")] if renamed.lower().endswith(".gcode.3mf") else renamed
+        return student_folder / f"{stem}_{new_sha[:8]}.gcode.3mf"
+
     @staticmethod
-    def _record_features(upload_id: str, archive: Path) -> None:
+    def _record_features(
+        upload_id: str, archive: Path, *, file_sha256: Optional[str] = None
+    ) -> None:
         """
         Extract features from the archived file and attach them (plus a design
         family) to the upload row. Never raises: a file that cannot be parsed
@@ -423,7 +522,7 @@ class FileWatcher:
         reuse the stored extraction.
         """
         try:
-            sha256 = gcode_features.sha256_file(archive)
+            sha256 = file_sha256 or gcode_features.sha256_file(archive)
             features = db.get_file_features(sha256)
             if features is None:
                 try:
@@ -460,6 +559,7 @@ class FileWatcher:
             name = parts[0] if parts else "anon"
             target = "any"
             filename = "submission.gcode.3mf"
+        filename = _strip_vercel_random_suffix(filename)
         # The pathname arrives from a public upload endpoint whose server-side
         # check only validates the extension, so never trust it: every part is
         # sanitized before it is used to build a file path.
@@ -469,30 +569,18 @@ class FileWatcher:
             _sanitize(filename or "submission.gcode.3mf"),
         )
 
-    def _already_processed(self, blob_key: str) -> bool:
+    def _already_processed(self, blob: dict) -> bool:
         """
         Is this notification for a blob we have already handled?
 
-        A pathname is NOT a unique identity: the blob is deleted after
-        processing, so a student who later re-exports the same file name (the
-        default in Bambu Studio) legitimately uploads a NEW object at the same
-        pathname. So a completed upload only counts as "the same blob" while
-
-          * the blob could not be deleted (it is the same object, still listed), or
-          * it finished moments ago (the delete may not have propagated, or the
-            webhook and the catch-up list both reported it).
+        Identity is the blob URL (or pathname plus list metadata), not the
+        pathname alone — students may re-upload the same logical filename.
         """
+        blob_key = blob_identity(blob)
         row = db.latest_upload_for_blob(blob_key)
         if row is None:
             return False
-        if row["upload_status"] == "uploading":
-            return True
-        if not row["blob_deleted"]:
-            return True
-        finished = parse_ts(row["uploaded_at"]) or parse_ts(row["received_at"])
-        if finished is None:
-            return True
-        return (datetime.now(timezone.utc) - finished).total_seconds() < _DUPLICATE_WINDOW_S
+        return row["upload_status"] in ("done", "uploading")
 
     def _resolve_monitor(self, target_serial: str) -> Optional[PrinterMonitor]:
         monitors = list(self._get_monitors())
@@ -512,4 +600,4 @@ class FileWatcher:
         return monitors[0]
 
 
-__all__ = ["FileWatcher"]
+__all__ = ["FileWatcher", "blob_identity"]

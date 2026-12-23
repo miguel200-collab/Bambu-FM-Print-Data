@@ -64,13 +64,17 @@ def system(tmp_db, tmp_path, monkeypatch):
     watcher.stop()
 
 
+def blob_url_for(pathname: str) -> str:
+    return f"https://e2e.public.blob.vercel-storage.com/{pathname.replace('/', '_')}"
+
+
 def upload(system, netid, filename, **build):
     """Simulate the Vercel site's webhook for one student upload and wait for the archive."""
     pathname = f"incoming/{netid}__any__{filename}"
     path = build_3mf(system.tmp_path / f"src_{filename}", **build)
     system.payloads[pathname] = path.read_bytes()
     r = system.client.post("/api/blob-webhook", headers=KEY,
-                           json={"pathname": pathname, "url": f"https://blob/{pathname}"})
+                           json={"pathname": pathname, "url": blob_url_for(pathname)})
     assert r.status_code == 200
     assert wait_for(lambda: fully_processed(pathname)), "worker did not finish the upload"
     return pathname
@@ -82,8 +86,9 @@ def fully_processed(pathname):
     features (archive first, so nothing can be lost). A test that reads the row
     in between would race, so wait for the LAST step: features recorded.
     """
+    url_key = f"url:{blob_url_for(pathname)}"
     return any(
-        u["blob_key"] == pathname and u["upload_status"] == "done"
+        u["blob_key"] == url_key and u["upload_status"] == "done"
         and u["blob_deleted"] is not None and u["file_sha256"]
         for u in db.list_recent_uploads(100)
     )
@@ -169,8 +174,9 @@ def test_iterating_on_a_design_builds_a_family_and_each_print_is_matched(system)
 def test_a_bad_upload_never_takes_the_pipeline_down(system):
     """A garbage file is archived + flagged; the next student's upload still works."""
     system.payloads["incoming/zz9__any__junk.gcode.3mf"] = b"not a zip at all"
+    junk_path = "incoming/zz9__any__junk.gcode.3mf"
     system.client.post("/api/blob-webhook", headers=KEY,
-                       json={"pathname": "incoming/zz9__any__junk.gcode.3mf", "url": "https://blob/j"})
+                       json={"pathname": junk_path, "url": blob_url_for(junk_path)})
     assert wait_for(lambda: fully_processed("incoming/zz9__any__junk.gcode.3mf"))
     upload(system, "ab123", "good.gcode.3mf")
     assert (system.inbox / "ab123" / "ab123_good.gcode.3mf").exists()

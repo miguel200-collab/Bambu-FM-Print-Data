@@ -67,7 +67,7 @@ export async function POST(req: Request) {
         }
         return {
           maximumSizeInBytes: MAX_SIZE,
-          addRandomSuffix: false,
+          addRandomSuffix: true,
           allowOverwrite: false,
         };
       },

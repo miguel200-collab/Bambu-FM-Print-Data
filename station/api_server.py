@@ -36,10 +36,11 @@ from typing import Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 import database as db
 from mqtt_listener import PrinterMonitor
+from station.blob_urls import validate_blob_https_url
 from station.camera import fetch_snapshot
 from station.matching import normalize_netid, parse_ts
 
@@ -58,6 +59,18 @@ class BlobWebhookPayload(BaseModel):
     # Signed URL for a private store (the canonical `url` is not fetchable without
     # auth). Optional — absent for public stores / older payloads.
     downloadUrl: Optional[str] = None
+
+    @field_validator("url")
+    @classmethod
+    def _validate_url(cls, value: str) -> str:
+        return validate_blob_https_url(value)
+
+    @field_validator("downloadUrl")
+    @classmethod
+    def _validate_download_url(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return validate_blob_https_url(value)
 
 
 class LabelPayload(BaseModel):
@@ -141,9 +154,7 @@ def create_app(
         FileWatcher for download + processing. Auth is a shared secret sent in
         the `x-station-key` header (the tunnel is HTTPS, so it isn't sniffable).
         """
-        if webhook_secret:
-            if not _key_ok(request.headers.get("x-station-key", ""), webhook_secret):
-                raise HTTPException(status_code=401, detail="invalid station key")
+        require_key(request)
         if watcher is None:
             raise HTTPException(status_code=503, detail="file watcher not configured")
 
