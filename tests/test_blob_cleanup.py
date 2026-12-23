@@ -15,8 +15,9 @@ import analysis.blob_cleanup as cleanup
 import database as db
 from station import gcode_features
 from station.blob_client import BlobClient, BlobListResult
-from station.file_watcher import blob_identity
+from station.file_watcher import FileWatcher, blob_identity
 from station.path_mask import mask_pathname
+from tests.test_file_watcher import good_3mf_bytes
 
 NETID = "ab1234"
 
@@ -339,6 +340,156 @@ def test_archive_missing_reports_blocked_done_row(tmp_db, config, inbox, capsys)
     assert rc == 1
     assert "needs review" in err
     client.delete_blob.assert_not_called()
+
+
+def test_optional_blob_size_zero_is_not_treated_as_missing():
+    """Z1: size=0 must be a real size for verify, not skipped as missing."""
+    assert cleanup._optional_blob_size({"size": 0}) == 0
+    assert cleanup._optional_blob_size({}) is None
+
+
+def test_verified_blob_delete_hook_skips_without_done_row(tmp_db, inbox):
+    """M4: without a done row the hook must not call HTTP delete."""
+    blob = _blob(f"incoming/{NETID}__any__part.gcode.3mf", size=4)
+    client = MagicMock(spec=BlobClient)
+    hook = cleanup.make_verified_blob_delete(client, inbox)
+    hook("upload-id", blob)
+    client.delete_blob.assert_not_called()
+
+
+def test_incomplete_list_dry_run_exits_nonzero(tmp_db, config, capsys):
+    blob = _blob(f"incoming/{NETID}__any__x.gcode.3mf")
+    client = MagicMock(spec=BlobClient)
+    client.list_incoming.return_value = BlobListResult([blob], False)
+    rc = cleanup.run_cleanup(
+        config_path=config,
+        db_path=db.DB_PATH,
+        apply=False,
+        archive_missing=False,
+        min_age_days=7,
+        limit=None,
+        client=client,
+    )
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "INCOMPLETE LIST" in err
+
+
+def test_incomplete_list_blocks_apply_delete(tmp_db, config, inbox):
+    blob = _blob(f"incoming/{NETID}__any__part.gcode.3mf", size=4)
+    _done_row(blob, inbox, f"{NETID}/part.gcode.3mf", b"1234")
+    client = MagicMock(spec=BlobClient)
+    client.list_incoming.return_value = BlobListResult([blob], False)
+    rc = cleanup.run_cleanup(
+        config_path=config,
+        db_path=db.DB_PATH,
+        apply=True,
+        archive_missing=False,
+        min_age_days=7,
+        limit=None,
+        client=client,
+    )
+    assert rc == 1
+    client.delete_blob.assert_not_called()
+
+
+def test_archive_missing_full_download_deletes_once(
+    monkeypatch, tmp_db, config, inbox, tmp_path,
+):
+    """G1/G2/G3: full payload -> exactly one verified delete (real FileWatcher)."""
+    now = datetime(2025, 1, 2, tzinfo=timezone.utc)
+    payload = good_3mf_bytes(tmp_path)
+    blob = _blob(
+        f"incoming/{NETID}__any__part.gcode.3mf",
+        size=len(payload),
+        uploaded_at="2025-01-01T12:00:00.000Z",
+    )
+    delete_calls: list[dict] = []
+
+    def fake_download(self, blob_arg, dest):
+        dest.write_bytes(payload)
+
+    monkeypatch.setattr(FileWatcher, "_download_blob", fake_download)
+
+    client = MagicMock(spec=BlobClient)
+    client.list_incoming.return_value = BlobListResult([blob], True)
+    client.delete_blob.side_effect = lambda b: delete_calls.append(b) or True
+
+    rc = cleanup.run_cleanup(
+        config_path=config,
+        db_path=db.DB_PATH,
+        apply=False,
+        archive_missing=True,
+        min_age_days=7,
+        limit=None,
+        client=client,
+        now=now,
+    )
+    assert rc == 0
+    assert len(delete_calls) == 1
+
+
+def test_archive_missing_truncated_download_zero_deletes(
+    monkeypatch, tmp_db, config, inbox, tmp_path, capsys,
+):
+    """Truncated file vs list size -> needs-review, zero deletes (G1/G3)."""
+    now = datetime(2025, 1, 2, tzinfo=timezone.utc)
+    payload = good_3mf_bytes(tmp_path)
+    blob = _blob(
+        f"incoming/{NETID}__any__part.gcode.3mf",
+        size=len(payload),
+        uploaded_at="2025-01-01T12:00:00.000Z",
+    )
+    delete_calls: list[dict] = []
+
+    def fake_truncated_download(self, blob_arg, dest):
+        dest.write_bytes(payload[: max(1, len(payload) // 2)])
+
+    monkeypatch.setattr(FileWatcher, "_download_blob", fake_truncated_download)
+
+    client = MagicMock(spec=BlobClient)
+    client.list_incoming.return_value = BlobListResult([blob], True)
+    client.delete_blob.side_effect = lambda b: delete_calls.append(b) or True
+
+    rc = cleanup.run_cleanup(
+        config_path=config,
+        db_path=db.DB_PATH,
+        apply=False,
+        archive_missing=True,
+        min_age_days=7,
+        limit=None,
+        client=client,
+        now=now,
+    )
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert len(delete_calls) == 0
+    assert "needs review" in err
+
+
+def test_apply_ready_delete_passes_zero_byte_blob_size(tmp_db, inbox, monkeypatch):
+    """Z1: READY apply must pass blob_byte_size=0 into verify, not None."""
+    blob = _blob(f"incoming/{NETID}__any__empty.gcode.3mf", size=0)
+    rel = f"{NETID}/empty.gcode.3mf"
+    _done_row(blob, inbox, rel, b"")
+    client = MagicMock(spec=BlobClient)
+    client.delete_blob.return_value = True
+    captured: list[int | None] = []
+    real_verify = cleanup.verify_archived_upload
+
+    def spy_verify(inbox_root, row, *, blob_byte_size=None):
+        captured.append(blob_byte_size)
+        return real_verify(inbox_root, row, blob_byte_size=blob_byte_size)
+
+    monkeypatch.setattr(cleanup, "verify_archived_upload", spy_verify)
+    cleanup.apply_ready_deletes(
+        client,
+        inbox,
+        [cleanup.BlobEntry(blob=blob, bucket=cleanup.READY_TO_DELETE, age_days=1, size_bytes=0)],
+        limit=None,
+    )
+    assert captured == [0]
+    client.delete_blob.assert_called_once()
 
 
 def test_blob_client_delete_log_masks_netid(caplog):

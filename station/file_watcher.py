@@ -138,8 +138,10 @@ class FileWatcher:
         base_dir: Path,
         inbox_dir: Optional[Path] = None,
         poll_interval: float = 0.0,
+        delete_blob_safely_hook: Optional[Callable[[str, dict], None]] = None,
     ) -> None:
         self._token = blob_token
+        self._delete_blob_safely_hook = delete_blob_safely_hook
         self._get_monitors = get_monitors
         self._poll_interval = float(poll_interval or 0.0)
         self._incoming = base_dir / "incoming"
@@ -341,6 +343,16 @@ class FileWatcher:
         the blob lingers until a later pass — it must not turn a good submission
         into a failed one.
         """
+        if self._delete_blob_safely_hook is not None:
+            try:
+                self._delete_blob_safely_hook(upload_id, blob)
+            except Exception as exc:  # noqa: BLE001
+                log.warning(
+                    "Blob delete hook failed for %s (non-fatal): %s",
+                    mask_pathname(blob.get("pathname", "")),
+                    exc,
+                )
+            return
         try:
             deleted = self._delete_blob(blob)
         except Exception as exc:  # noqa: BLE001

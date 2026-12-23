@@ -22,6 +22,7 @@ import json
 import logging
 import sqlite3
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -207,6 +208,32 @@ def print_report(plan: CleanupPlan) -> None:
         )
 
 
+def make_verified_blob_delete(
+    client: BlobClient,
+    inbox_dir: Path,
+) -> Callable[[str, dict], None]:
+    """Delete hook for archive-missing: only when ``verify_archived_upload`` passes."""
+
+    def hook(_upload_id: str, blob: dict) -> None:
+        done = db.done_upload_for_blob_key(blob_identity(blob))
+        if done is None:
+            return
+        ok, reason = verify_archived_upload(
+            inbox_dir, done, blob_byte_size=_optional_blob_size(blob)
+        )
+        if not ok:
+            log.error(
+                "archive-missing: skip delete for %s (%s)",
+                mask_pathname(blob.get("pathname", "")),
+                reason,
+            )
+            return
+        if client.delete_blob(blob):
+            db.set_blob_deleted(done["upload_id"], True)
+
+    return hook
+
+
 def apply_ready_deletes(
     client: BlobClient,
     inbox_dir: Path,
@@ -275,34 +302,15 @@ def apply_archive_missing(
 ) -> list[str]:
     """Archive NEEDS_ARCHIVE blobs; delete only when post-archive verify passes."""
     errors: list[str] = []
+    delete_hook = make_verified_blob_delete(client, inbox_dir)
     watcher = FileWatcher(
         blob_token=token,
         get_monitors=lambda: (),
         base_dir=base_dir,
         inbox_dir=inbox_dir,
         poll_interval=0.0,
+        delete_blob_safely_hook=delete_hook,
     )
-    delete_calls: list[dict] = []
-
-    def _verified_delete_only(_upload_id: str, blob: dict) -> None:
-        done = db.done_upload_for_blob_key(blob_identity(blob))
-        if done is None:
-            return
-        ok, reason = verify_archived_upload(
-            inbox_dir, done, blob_byte_size=_optional_blob_size(blob)
-        )
-        if not ok:
-            log.error(
-                "archive-missing: skip delete for %s (%s)",
-                mask_pathname(blob.get("pathname", "")),
-                reason,
-            )
-            return
-        if client.delete_blob(blob):
-            db.set_blob_deleted(done["upload_id"], True)
-            delete_calls.append(blob)
-
-    watcher._delete_blob_safely = _verified_delete_only  # type: ignore[assignment]
     count = 0
     for entry in entries:
         if entry.bucket != NEEDS_ARCHIVE:
@@ -323,18 +331,28 @@ def apply_archive_missing(
         try:
             log.info("Blob cleanup archive-missing %s", mask_pathname(pathname))
             watcher._process_blob(blob)  # noqa: SLF001
-            row = db.latest_upload_row_for_blob_key(blob_identity(blob))
-            if row is None or row["upload_status"] != "done":
+            done = db.done_upload_for_blob_key(blob_identity(blob))
+            if done is None:
                 msg = f"archive pass did not finish: {mask_pathname(pathname)}"
                 log.error(msg)
                 errors.append(msg)
-            else:
-                count += 1
+                continue
+            ok, reason = verify_archived_upload(
+                inbox_dir, done, blob_byte_size=_optional_blob_size(blob)
+            )
+            if not ok:
+                msg = (
+                    f"needs review {mask_pathname(pathname)}: archive invalid after "
+                    f"download ({reason})"
+                )
+                log.error(msg)
+                errors.append(msg)
+                continue
+            count += 1
         except Exception as exc:  # noqa: BLE001
             msg = f"archive failed for {mask_pathname(pathname)}: {exc}"
             log.exception(msg)
             errors.append(msg)
-    watcher._archive_missing_delete_calls = delete_calls  # type: ignore[attr-defined]
     return errors
 
 
@@ -361,10 +379,21 @@ def run_cleanup(
     blob_client = client or BlobClient(token)
     listed = blob_client.list_incoming()
     plan = build_plan(listed.blobs, inbox_dir, min_age_days=min_age_days, now=now)
+    list_incomplete = not listed.complete
+
+    if list_incomplete:
+        print(
+            "INCOMPLETE LIST: Blob list was truncated or failed; "
+            "results may omit blobs and no destructive actions will run.",
+            file=sys.stderr,
+        )
 
     if not apply and not archive_missing:
         print_report(plan)
-        return 0
+        return 1 if list_incomplete else 0
+
+    if list_incomplete:
+        return 1
 
     errors: list[str] = []
     if apply:
