@@ -1,8 +1,7 @@
 import { UploadForm } from "@/components/UploadForm";
-import { ThemeToggle } from "@/components/ThemeToggle";
 import { PrinterGrid } from "@/components/PrinterGrid";
 import { ConnectionPill } from "@/components/ConnectionPill";
-import { SiteFooter } from "@/components/SiteFooter";
+import { SiteTopbar } from "@/components/SiteTopbar";
 import { getSiteLegalConfig } from "@/lib/siteLegal";
 import { fetchPrinters, type PrinterSnapshot } from "@/lib/station";
 
@@ -23,23 +22,13 @@ export default async function Page() {
 
   return (
     <>
-      <header className="topbar">
-        <div className="topbar-inner">
-          <div className="brand">
-            <span className="brand-mark" />
-            MAKERLAB <span className="brand-dim">{"// CORNELL TECH"}</span>
-          </div>
-          <nav className="nav">
-            <a href="#printers" className="active">Printers</a>
-            <a href="#submit">Submit</a>
-            <a href="/label">Label</a>
-            <a href="#about">About</a>
-          </nav>
-          <div className="topbar-right">
-            <ThemeToggle />
-          </div>
-        </div>
-      </header>
+      <SiteTopbar
+        config={legal}
+        active="printers"
+        printersHref="#printers"
+        submitHref="#submit"
+        showAbout
+      />
 
       <main className="page">
         <div className="subhead">
@@ -103,7 +92,6 @@ export default async function Page() {
           </p>
         </section>
 
-        <SiteFooter />
       </main>
 
       <a className="fab" href="#submit" aria-label="Submit a print" title="Submit a print">

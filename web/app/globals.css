@@ -561,6 +561,16 @@ progress {
   min-height: 0;
 }
 
+/* ---------- Footer (root layout) ---------- */
+.site-footer-wrap {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 0 1.25rem 2rem;
+}
+.site-footer-wrap .footer {
+  margin-top: 2rem;
+}
+
 /* ---------- Footer ---------- */
 .footer {
   margin-top: 4rem;

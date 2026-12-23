@@ -8,13 +8,14 @@ import { DEFAULT_SITE_LEGAL } from "@/lib/siteLegal";
 import { SiteFooter } from "./SiteFooter";
 
 describe("SiteFooter", () => {
-  it("renders privacy, terms, and accessibility when configured", () => {
+  it("renders privacy, terms, institution privacy, and accessibility when configured", () => {
     const html = renderToStaticMarkup(
       createElement(SiteFooter, { config: DEFAULT_SITE_LEGAL }),
     );
 
     expect(html).toContain('href="/privacy"');
     expect(html).toContain('href="/terms"');
+    expect(html).toContain(`href="${DEFAULT_SITE_LEGAL.institutionPrivacyUrl}"`);
     expect(html).toContain(`href="${DEFAULT_SITE_LEGAL.accessibilityUrl}"`);
     expect(html).toContain(DEFAULT_SITE_LEGAL.footerPrimary);
   });
@@ -25,6 +26,7 @@ describe("legal pages (deployment defaults)", () => {
     const html = renderToStaticMarkup(createElement(PrivacyPage));
     expect(html).toContain(`Last updated ${DEFAULT_SITE_LEGAL.legalLastUpdated}`);
     expect(html).toContain(DEFAULT_SITE_LEGAL.studentIdLabel);
+    expect(html).toContain("off by default");
   });
 
   it("terms page renders with configured last-updated date", () => {

@@ -12,6 +12,11 @@ export function SiteFooter({ config = getSiteLegalConfig() }: Props) {
       <nav className="footer-nav" aria-label="Site">
         <a href="/privacy">Privacy</a>
         <a href="/terms">Terms</a>
+        {config.institutionPrivacyUrl ? (
+          <a href={config.institutionPrivacyUrl} rel="noopener noreferrer">
+            {config.organizationName} privacy
+          </a>
+        ) : null}
         {config.accessibilityUrl ? (
           <a href={config.accessibilityUrl} rel="noopener noreferrer">
             Accessibility

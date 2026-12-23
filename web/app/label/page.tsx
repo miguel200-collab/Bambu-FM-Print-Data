@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
-import { ThemeToggle } from "@/components/ThemeToggle";
 import { LabelByLink } from "@/components/LabelByLink";
 import { LabelPrints } from "@/components/LabelPrints";
-import { SiteFooter } from "@/components/SiteFooter";
+import { SiteTopbar } from "@/components/SiteTopbar";
+import { getSiteLegalConfig } from "@/lib/siteLegal";
 import { FAILURE_DEFINITION } from "@/lib/labeling";
 import { resolveLabelLink } from "@/lib/labelLinks";
 
@@ -21,25 +21,11 @@ export default function LabelPage({
 }) {
   const t = typeof searchParams.t === "string" ? searchParams.t : undefined;
   const { linked, problem } = resolveLabelLink(t);
+  const legal = getSiteLegalConfig();
 
   return (
     <>
-      <header className="topbar">
-        <div className="topbar-inner">
-          <div className="brand">
-            <span className="brand-mark" />
-            MAKERLAB <span className="brand-dim">{"// CORNELL TECH"}</span>
-          </div>
-          <nav className="nav">
-            <a href="/">Printers</a>
-            <a href="/#submit">Submit</a>
-            <a href="/label" className="active">Label</a>
-          </nav>
-          <div className="topbar-right">
-            <ThemeToggle />
-          </div>
-        </div>
-      </header>
+      <SiteTopbar config={legal} active="label" />
 
       <main className="page">
         <section className="hero">
@@ -70,7 +56,6 @@ export default function LabelPage({
           )}
         </section>
 
-        <SiteFooter />
       </main>
     </>
   );

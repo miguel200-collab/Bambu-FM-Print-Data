@@ -32,6 +32,23 @@ export function LegalPrivacyContent({ config }: { config: SiteLegalConfig }) {
           <strong>Research labels</strong> — whether you mark a recent print as succeeded or failed
           on the label page (within the last 14 days).
         </li>
+        <li>
+          <strong>Slicer settings and file features</strong> — values extracted from archived
+          upload files (for example layer height and material settings embedded in the slice).
+        </li>
+        <li>
+          <strong>Design grouping and file hashes</strong> — SHA-256 hashes of archived files and
+          design-family groupings derived from those files for research matching.
+        </li>
+        <li>
+          <strong>Optional print-finished email</strong> — if enabled in the future, a single email
+          to an address like{" "}
+          <span className="mono">
+            &lt;{config.studentIdLabel.toLowerCase()}&gt;@{config.printFinishedEmailDomain}
+          </span>{" "}
+          with a link to label your print. This feature is <strong>off by default</strong> and is not
+          sent today.
+        </li>
       </ul>
 
       <h2>Why we use it</h2>
@@ -44,16 +61,22 @@ export function LegalPrivacyContent({ config }: { config: SiteLegalConfig }) {
       <p>
         When you upload, the file goes briefly to private Vercel Blob storage. The {config.labShortName}{" "}
         station laptop downloads it, saves a copy under your {config.studentIdLabel} folder on that
-        laptop, and removes the blob from Vercel after the archive succeeds. Ongoing records (uploads,
-        print jobs, and labels) live in a SQLite database on the same dedicated station laptop — not
-        on the public website.
+        laptop, and removes the blob from Vercel after the station saves it (deletes are retried if a
+        delete fails). Ongoing records (uploads, print jobs, and labels) live in a SQLite database on
+        the same dedicated station laptop — not on the public website.
+      </p>
+      <p>
+        The station runs a scheduled backup of the database (and mirrors upload archives) into a
+        folder configured by the lab. That folder may sync via OneDrive, Google Drive, or similar to a{" "}
+        {config.labShortName}-controlled cloud backup.
       </p>
 
       <h2>Who can see it</h2>
       <p>
-        {config.labShortName} staff and researchers working on the farm and related studies. We do
-        not sell your data. We do not share it outside {rulesOrg} except with service providers needed
-        to host the website and blob upload (for example Vercel).
+        {config.labShortName} staff and researchers working on the farm and related studies. Station
+        logs can include file paths that contain {config.studentIdLabel}s. We do not sell your data.
+        We do not share it outside {rulesOrg} except with service providers needed to host the
+        website and blob upload (for example Vercel).
       </p>
 
       <h2>Deletion</h2>
