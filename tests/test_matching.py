@@ -70,6 +70,21 @@ def test_normalize_netid_matches_the_shared_fixture():
     assert normalize_netid(None) == ""
 
 
+def test_public_job_display_name_strips_netid_prefix():
+    from station.matching import public_job_display_name
+
+    assert public_job_display_name("ab1234_benchy.gcode.3mf") == "benchy"
+    assert public_job_display_name("bracket.gcode.3mf") == "bracket"
+    assert public_job_display_name(None) is None
+
+
+def test_printer_slug_is_non_identifying():
+    from station.matching import printer_slug
+
+    assert printer_slug("The Allee") == "the_allee"
+    assert "S00" not in printer_slug("Printer 1 — Bambu X1C")
+
+
 def test_sanitize_name():
     from station.matching import sanitize_name
     assert sanitize_name("Miguel Ramirez") == "Miguel_Ramirez"

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { upload } from "@vercel/blob/client";
-import type { PrinterSnapshot } from "@/lib/station";
+import type { PublicPrinterSnapshot } from "@/lib/publicPrinters";
 import {
   buildPathname,
   EXPORT_HINT,
@@ -11,7 +11,7 @@ import {
 } from "@/lib/blob";
 
 interface Props {
-  printers: PrinterSnapshot[];
+  printers: PublicPrinterSnapshot[];
 }
 
 export function UploadForm({ printers }: Props) {
@@ -101,7 +101,7 @@ export function UploadForm({ printers }: Props) {
             const state = (p.state || (p.connected ? "IDLE" : "OFFLINE")).toUpperCase();
             const label = p.connected ? `${p.name} — ${state}` : `${p.name} — OFFLINE`;
             return (
-              <option key={p.serial} value={p.serial}>
+              <option key={p.id} value={p.id}>
                 {label}
               </option>
             );

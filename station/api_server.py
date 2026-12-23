@@ -42,7 +42,8 @@ import database as db
 from mqtt_listener import PrinterMonitor
 from station.blob_urls import validate_blob_https_url
 from station.camera import fetch_snapshot
-from station.matching import normalize_netid, parse_ts
+from station.matching import normalize_netid, parse_ts, public_job_display_name
+from station.public_api import public_printer_snapshot
 
 log = logging.getLogger(__name__)
 
@@ -79,8 +80,10 @@ class LabelPayload(BaseModel):
     outcome: Literal["succeeded", "failed"]
     source: Literal["web", "email"] = "web"
     # Required for source="web": the NetID typed on the label page, which must
-    # own the print. (Email links are authenticated by their signature instead.)
+    # own the print, plus the per-upload label token returned from /api/my-prints.
+    # (Email links are authenticated by their signed URL token instead.)
     netid: Optional[str] = None
+    label_token: Optional[str] = None
 
 
 def _key_ok(provided: str, secret: str) -> bool:
@@ -122,7 +125,7 @@ def create_app(
 
     @app.get("/api/printers")
     def printers() -> list[dict]:
-        return [m.snapshot() for m in get_monitors()]
+        return [public_printer_snapshot(m) for m in get_monitors()]
 
     @app.get("/api/printer/{serial}/camera")
     def camera(serial: str) -> Response:
@@ -174,9 +177,21 @@ def create_app(
 
         names = {m.serial: m.name for m in get_monitors()}
         prints = db.list_jobs_for_netid(key, days=db.LABEL_WINDOW_DAYS, now=now())
+        public_prints = []
         for p in prints:
-            p["printer_name"] = names.get(p["printer_serial"], p["printer_serial"])
-        return {"netid": key, "window_days": db.LABEL_WINDOW_DAYS, "prints": prints}
+            public_prints.append({
+                "job_id": p["job_id"],
+                "filename": public_job_display_name(p.get("filename")),
+                "subtask_name": public_job_display_name(p.get("subtask_name")),
+                "printer_name": names.get(p["printer_serial"], p["printer_serial"]),
+                "start_time": p["start_time"],
+                "end_time": p["end_time"],
+                "user_label": p["user_label"],
+                "label_source": p["label_source"],
+                "match_confidence": p["match_confidence"],
+                "label_token": p["label_token"],
+            })
+        return {"netid": key, "window_days": db.LABEL_WINDOW_DAYS, "prints": public_prints}
 
     @app.post("/api/label-webhook")
     def label_webhook(payload: LabelPayload, request: Request) -> dict:
@@ -200,6 +215,11 @@ def create_app(
 
         match = db.find_upload_for_job(job["subtask_name"], job["start_time"])
         if payload.source == "web":
+            token = (payload.label_token or "").strip()
+            if not token:
+                raise HTTPException(status_code=400, detail="label token is required")
+            if not db.verify_label_token(payload.job_id, token):
+                raise HTTPException(status_code=403, detail="invalid label token")
             claimed = normalize_netid(payload.netid)
             if not claimed:
                 raise HTTPException(status_code=400, detail="netid is required")

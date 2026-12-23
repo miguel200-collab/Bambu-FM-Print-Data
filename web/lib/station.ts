@@ -1,29 +1,38 @@
 // station.ts — talk to the station's FastAPI server (printer status + camera).
 
-export const STATION_API_URL =
-  process.env.NEXT_PUBLIC_STATION_API_URL ??
-  process.env.STATION_API_URL ??
-  "";
+function stationApiUrl(): string {
+  return (
+    process.env.NEXT_PUBLIC_STATION_API_URL ??
+    process.env.STATION_API_URL ??
+    ""
+  );
+}
 
+/** @deprecated Prefer reading env at call time; kept for tests that stub this export. */
+export const STATION_API_URL = stationApiUrl();
+
+/** Raw station row (server-side only — never send to the browser as-is). */
 export interface PrinterSnapshot {
   name: string;
-  serial: string;
-  ip: string;
+  serial?: string;
+  ip?: string;
+  id?: string;
   /** Optional model string from the station (e.g. "X1C"); falls back to `name`. */
   model?: string | null;
   connected: boolean;
   state: string | null;
   subtask_name: string | null;
-  gcode_file: string | null;
+  gcode_file?: string | null;
   nozzle_temper: number | null;
   bed_temper: number | null;
   filament_type: string | null;
-  camera_url: string | null;
+  camera_url?: string | null;
 }
 
 export async function fetchPrinters(): Promise<PrinterSnapshot[]> {
-  if (!STATION_API_URL) return [];
-  const res = await fetch(`${STATION_API_URL}/api/printers`, {
+  const base = stationApiUrl();
+  if (!base) return [];
+  const res = await fetch(`${base}/api/printers`, {
     cache: "no-store",
   });
   if (!res.ok) throw new Error(`station /api/printers failed: ${res.status}`);
@@ -31,5 +40,5 @@ export async function fetchPrinters(): Promise<PrinterSnapshot[]> {
 }
 
 export function cameraUrl(serial: string): string {
-  return `${STATION_API_URL}/api/printer/${encodeURIComponent(serial)}/camera`;
+  return `${stationApiUrl()}/api/printer/${encodeURIComponent(serial)}/camera`;
 }

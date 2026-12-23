@@ -77,7 +77,12 @@ export function LabelPrints() {
       const res = await fetch("/api/label", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ netid: netid.trim(), job_id: job.job_id, outcome }),
+        body: JSON.stringify({
+          netid: netid.trim(),
+          job_id: job.job_id,
+          outcome,
+          label_token: job.label_token,
+        }),
       });
       const data = (await res.json()) as { error?: string; label?: number };
       if (!res.ok) {

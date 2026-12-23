@@ -124,10 +124,12 @@ def test_a_students_whole_journey(system):
     assert [p["job_id"] for p in prints] == [job[0]]
     assert prints[0]["printer_name"] == "The Allee" and prints[0]["match_confidence"] == "exact"
     assert prints[0]["user_label"] is None
+    assert prints[0]["label_token"]
     assert system.client.get("/api/my-prints?netid=cd456", headers=KEY).json()["prints"] == []
 
     # --- 4. another student cannot label it; the owner can ------------------------------------
-    body = {"job_id": job[0], "outcome": "failed", "source": "web"}
+    token = prints[0]["label_token"]
+    body = {"job_id": job[0], "outcome": "failed", "source": "web", "label_token": token}
     assert system.client.post("/api/label-webhook", headers=KEY, json={**body, "netid": "cd456"}).status_code == 403
     ok = system.client.post("/api/label-webhook", headers=KEY, json={**body, "netid": "ab123"})
     assert ok.status_code == 200 and ok.json()["label"] == 1
@@ -164,7 +166,7 @@ def test_iterating_on_a_design_builds_a_family_and_each_print_is_matched(system)
     assert diff == {"sparse_infill_density": ["15%", "40%"], "wall_loops": ["2", "4"]}
 
     mine = system.client.get("/api/my-prints?netid=ab123", headers=KEY).json()["prints"]
-    assert sorted(p["filename"] for p in mine) == ["ab123_bracket_v1.gcode.3mf", "ab123_bracket_v2.gcode.3mf"]
+    assert sorted(p["filename"] for p in mine) == ["bracket_v1", "bracket_v2"]
     assert {p["match_confidence"] for p in mine} == {"exact"}
     # joined view an analyst would build: job outcome <- upload <- family attempt
     states = {j[0]: j[1] for j in conn.execute("SELECT subtask_name, final_state FROM print_jobs")}

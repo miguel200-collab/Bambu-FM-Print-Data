@@ -66,7 +66,12 @@ def seeded(tmp_db):
 def test_health_and_printers():
     c = make_client()
     assert c.get("/api/health").json() == {"status": "ok", "printers": 1}
-    assert c.get("/api/printers").json()[0]["serial"] == "SERIAL_A"
+    row = c.get("/api/printers").json()[0]
+    assert row["name"] == "The Allee"
+    assert row["id"] == "the_allee"
+    assert "serial" not in row
+    assert "ip" not in row
+    assert "access_code" not in row
 
 
 def test_camera_404_502_200(monkeypatch):
@@ -174,13 +179,25 @@ def test_my_prints_returns_only_the_students_prints_with_printer_name(seeded):
     assert body["window_days"] == 14
     assert [p["job_id"] for p in body["prints"]] == ["job-1"]
     assert body["prints"][0]["printer_name"] == "The Allee"
+    assert body["prints"][0]["label_token"]
+    assert "printer_serial" not in body["prints"][0]
     assert c.get("/api/my-prints?netid=someone-else", headers=KEY).json()["prints"] == []
 
 
 # --------------------------------------------------------------------------- label webhook
 
+def _label_token(c) -> str:
+    return c.get("/api/my-prints?netid=ab123", headers=KEY).json()["prints"][0]["label_token"]
+
+
 def label(c, **over):
-    body = {"job_id": "job-1", "outcome": "failed", "source": "web", "netid": "ab123"}
+    body = {
+        "job_id": "job-1",
+        "outcome": "failed",
+        "source": "web",
+        "netid": "ab123",
+        "label_token": _label_token(c),
+    }
     body.update(over)
     return c.post("/api/label-webhook", json=body, headers=KEY)
 
@@ -221,6 +238,23 @@ def test_label_web_requires_netid(seeded):
     assert label(make_client(), netid=None).status_code == 400
 
 
+def test_label_web_requires_label_token(seeded):
+    c = make_client()
+    body = {
+        "job_id": "job-1",
+        "outcome": "failed",
+        "source": "web",
+        "netid": "ab123",
+    }
+    assert c.post("/api/label-webhook", json=body, headers=KEY).status_code == 400
+    assert db.get_job("job-1")["user_label"] is None
+
+
+def test_label_rejects_wrong_label_token(seeded):
+    c = make_client()
+    assert label(c, label_token="not-the-real-token").status_code == 403
+
+
 def test_label_unknown_job_404(seeded):
     assert label(make_client(), job_id="nope").status_code == 404
 
@@ -233,8 +267,11 @@ def test_label_unfinished_job_409(seeded):
 def test_label_window_closed_410(seeded):
     # NOW is 1 day after the job ended; move "now" 20 days on.
     app = api_server.create_app(lambda: [], webhook_secret=SECRET, now_fn=lambda: NOW + timedelta(days=20))
-    r = TestClient(app).post("/api/label-webhook", headers=KEY, json={
-        "job_id": "job-1", "outcome": "failed", "source": "web", "netid": "ab123"})
+    c = TestClient(app)
+    token = db.ensure_label_token("u1")
+    r = c.post("/api/label-webhook", headers=KEY, json={
+        "job_id": "job-1", "outcome": "failed", "source": "web", "netid": "ab123",
+        "label_token": token})
     assert r.status_code == 410
     assert db.get_job("job-1")["user_label"] is None
 

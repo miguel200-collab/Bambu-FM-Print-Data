@@ -414,6 +414,19 @@ def test_printer_push_failure_is_non_fatal(harness, monkeypatch):
     assert upload_row()["upload_status"] == "done"
 
 
+def test_target_printer_slug_resolves_without_serial(harness, monkeypatch):
+    from station.matching import printer_slug
+
+    monitor = FakeMonitor(serial="SER1")
+    with_monitors(harness, [monitor])
+    harness.payload = good_3mf_bytes(harness.tmp_path)
+    calls = []
+    monkeypatch.setattr(fw.printer_uploader, "upload_file", lambda **kw: calls.append(kw))
+    harness.watcher._process_blob(blob(target=printer_slug(monitor.name)))
+    assert calls
+    assert upload_row()["printer_serial"] == "SER1"
+
+
 def test_printer_push_is_called_with_the_renamed_file_and_never_auto_starts(harness, monkeypatch):
     with_monitors(harness, [FakeMonitor()])
     harness.payload = good_3mf_bytes(harness.tmp_path)

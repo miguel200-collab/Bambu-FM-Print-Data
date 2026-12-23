@@ -62,7 +62,7 @@ from station import gcode_features, printer_uploader
 from station.archive_verify import verify_archived_upload
 from station.blob_client import BlobClient, BlobListResult, blob_auth_headers
 from station.blob_urls import is_allowed_blob_url
-from station.matching import sanitize_name
+from station.matching import printer_slug, sanitize_name
 from station.path_mask import mask_archive_rel, mask_pathname
 
 log = logging.getLogger(__name__)
@@ -594,8 +594,9 @@ class FileWatcher:
         if not monitors:
             return None
         if target_serial and target_serial != "any":
+            want = target_serial.strip().lower()
             for m in monitors:
-                if m.serial == target_serial:
+                if m.serial == target_serial or printer_slug(m.name) == want:
                     return m
             # fall through to auto-pick if the requested one vanished
         # Auto-pick: prefer an idle/finished printer, else the first one.
