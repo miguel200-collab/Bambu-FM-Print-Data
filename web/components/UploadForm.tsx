@@ -11,8 +11,22 @@ import {
 } from "@/lib/blob";
 import { saveUploadLabelToken } from "@/lib/labelTokenStorage";
 
-export function UploadForm() {
+export type UploadLegalNotice = {
+  showUploadResearchNotice: boolean;
+  labShortName: string;
+  studentIdLabel: string;
+  studentIdFieldHint: string;
+};
+
+interface Props {
+  uploadLegal?: UploadLegalNotice;
+}
+
+const DEFAULT_STUDENT_ID_LABEL = "NetID";
+
+export function UploadForm({ uploadLegal }: Props) {
   const { printers } = usePrinterStatus();
+  const studentIdLabel = uploadLegal?.studentIdLabel ?? DEFAULT_STUDENT_ID_LABEL;
   const [name, setName] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [target, setTarget] = useState("any");
@@ -26,7 +40,7 @@ export function UploadForm() {
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!name.trim()) {
-      setStatus({ kind: "err", msg: "Please enter your NetID." });
+      setStatus({ kind: "err", msg: `Please enter your ${studentIdLabel}.` });
       return;
     }
     if (!file) {
@@ -85,7 +99,7 @@ export function UploadForm() {
   return (
     <form className="form" onSubmit={onSubmit}>
       <div className="field">
-        <label htmlFor="name">NetID</label>
+        <label htmlFor="name">{studentIdLabel}</label>
         <input
           id="name"
           type="text"
@@ -93,7 +107,10 @@ export function UploadForm() {
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
-        <span className="hint">Your Cornell NetID — used as your inbox folder name.</span>
+        <span className="hint">
+          {uploadLegal?.studentIdFieldHint ??
+            `Your ${studentIdLabel} — used as your inbox folder name.`}
+        </span>
       </div>
 
       <div className="field">
@@ -122,6 +139,13 @@ export function UploadForm() {
         />
         <span className="hint">{EXPORT_HINT}</span>
       </div>
+
+      {uploadLegal?.showUploadResearchNotice ? (
+        <p className="upload-notice">
+          By uploading, you agree your print data may be used for {uploadLegal.labShortName} research
+          — see <a href="/privacy">Privacy</a> and <a href="/terms">Terms</a>.
+        </p>
+      ) : null}
 
       <button className="btn" type="submit" disabled={busy}>
         {busy ? "Submitting…" : "Submit print"}

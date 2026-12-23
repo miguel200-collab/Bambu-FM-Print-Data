@@ -3,8 +3,13 @@
 import { UploadForm } from "@/components/UploadForm";
 import { PrinterGrid } from "@/components/PrinterGrid";
 import { ConnectionPill } from "@/components/ConnectionPill";
+import type { SiteLegalConfig } from "@/lib/siteLegal";
 
-export function HomePageContent() {
+interface Props {
+  legal: SiteLegalConfig;
+}
+
+export function HomePageContent({ legal }: Props) {
   return (
     <>
       <div className="subhead">
@@ -19,11 +24,7 @@ export function HomePageContent() {
         <h1 className="hero-title">
           <span className="plus">+</span>PRINTERS <span className="dim">{"// FARM"}</span>
         </h1>
-        <p className="hero-sub">
-          Live status from the MakerLAB Bambu fleet. Submit a sliced print
-          from home and pick it up from the lab&apos;s upload inbox on the
-          dedicated laptop.
-        </p>
+        <p className="hero-sub">{legal.homeHeroBlurb}</p>
       </section>
 
       <PrinterGrid />
@@ -44,7 +45,14 @@ export function HomePageContent() {
           download it and archive it to the lab inbox — open Bambu Farm
           Manager on the laptop and upload it to a printer from there.
         </p>
-        <UploadForm />
+        <UploadForm
+          uploadLegal={{
+            showUploadResearchNotice: legal.showUploadResearchNotice,
+            labShortName: legal.labShortName,
+            studentIdLabel: legal.studentIdLabel,
+            studentIdFieldHint: legal.studentIdFieldHint,
+          }}
+        />
       </section>
 
       <section id="about" className="section">
@@ -55,17 +63,9 @@ export function HomePageContent() {
           </div>
         </div>
         <p className="hero-sub" style={{ maxWidth: 640 }}>
-          This dashboard is a custom monitor for the Cornell Tech MakerLAB
-          Bambu fleet. It is separate from the official Bambu Farm Manager
-          app that runs on the same laptop. Printer telemetry is read over
-          MQTT; uploads flow through Vercel Blob to the lab&apos;s inbox.
+          {legal.aboutBlurb}
         </p>
       </section>
-
-      <footer className="footer">
-        <span>Cornell Tech MakerLAB</span>
-        <span>Bambu Farm Dashboard</span>
-      </footer>
     </>
   );
 }
