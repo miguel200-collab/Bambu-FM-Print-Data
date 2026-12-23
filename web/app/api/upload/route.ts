@@ -15,12 +15,22 @@
 import { NextResponse } from "next/server";
 import { handleUpload } from "@vercel/blob/client";
 import { EXPORT_HINT, isAllowedFilename, parsePathname } from "@/lib/blob";
+import {
+  isUploadLabelToken,
+  labelTokenFromClientPayload,
+  mintUploadLabelToken,
+} from "@/lib/uploadLabelToken";
 
 export const runtime = "nodejs";
 
 const MAX_SIZE = 250 * 1024 * 1024; // 250 MB cap
 
-async function notifyStation(pathname: string, url: string, downloadUrl?: string): Promise<void> {
+async function notifyStation(
+  pathname: string,
+  url: string,
+  downloadUrl?: string,
+  labelToken?: string,
+): Promise<void> {
   const stationApiUrl = process.env.STATION_API_URL;
   if (!stationApiUrl) {
     // No station configured yet — blob stays in Blob until the laptop catches up.
@@ -30,13 +40,16 @@ async function notifyStation(pathname: string, url: string, downloadUrl?: string
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5000);
   try {
+    const body: Record<string, string> = { pathname, url };
+    if (downloadUrl) body.downloadUrl = downloadUrl;
+    if (labelToken) body.label_token = labelToken;
     const resp = await fetch(endpoint, {
       method: "POST",
       headers: {
         "content-type": "application/json",
         "x-station-key": process.env.STATION_WEBHOOK_SECRET ?? "",
       },
-      body: JSON.stringify({ pathname, url, downloadUrl }),
+      body: JSON.stringify(body),
       signal: controller.signal,
     });
     if (!resp.ok) {
@@ -52,12 +65,13 @@ async function notifyStation(pathname: string, url: string, downloadUrl?: string
 
 export async function POST(req: Request) {
   const body = await req.json();
+  let issuedLabelToken: string | null = null;
 
   try {
     const result = await handleUpload({
       body,
       request: req,
-      onBeforeGenerateToken: async (pathname, _clientPayload, _multipart) => {
+      onBeforeGenerateToken: async (pathname, clientPayload, _multipart) => {
         const parsed = parsePathname(pathname);
         if (!parsed || !parsed.name || parsed.name === "anon") {
           throw new Error("Name is required.");
@@ -65,19 +79,33 @@ export async function POST(req: Request) {
         if (!isAllowedFilename(parsed.file)) {
           throw new Error(`File must be a sliced .gcode.3mf. ${EXPORT_HINT}`);
         }
+        const fromClient = labelTokenFromClientPayload(clientPayload);
+        const labelToken = fromClient ?? mintUploadLabelToken();
+        issuedLabelToken = labelToken;
         return {
           maximumSizeInBytes: MAX_SIZE,
-          addRandomSuffix: false,
+          addRandomSuffix: true,
           allowOverwrite: false,
+          tokenPayload: JSON.stringify({ label_token: labelToken }),
         };
       },
-      onUploadCompleted: async ({ blob }) => {
-        // Private store: blob.url is not fetchable without auth, so forward the
-        // signed downloadUrl (valid up to 7 days) for the laptop to GET. Keep
-        // blob.url too — the laptop uses it for the authenticated DELETE.
-        await notifyStation(blob.pathname, blob.url, blob.downloadUrl);
+      onUploadCompleted: async ({ blob, tokenPayload }) => {
+        let labelToken: string | undefined;
+        if (tokenPayload) {
+          try {
+            const raw = JSON.parse(tokenPayload) as { label_token?: unknown };
+            if (isUploadLabelToken(raw.label_token)) labelToken = raw.label_token;
+          } catch {
+            /* ignore */
+          }
+        }
+        await notifyStation(blob.pathname, blob.url, blob.downloadUrl, labelToken);
       },
     });
+
+    if (result.type === "blob.generate-client-token" && issuedLabelToken) {
+      return NextResponse.json({ ...result, label_token: issuedLabelToken });
+    }
     return NextResponse.json(result);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to handle upload.";

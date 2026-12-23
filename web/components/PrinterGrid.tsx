@@ -3,22 +3,22 @@
 import { useCallback, useEffect, useState } from "react";
 import { PrinterCard } from "@/components/PrinterCard";
 import { printerImage } from "@/lib/printerImages";
-import type { PrinterSnapshot } from "@/lib/station";
+import type { PublicPrinterSnapshot } from "@/lib/publicPrinters";
 
 interface Props {
-  initialPrinters: PrinterSnapshot[];
+  initialPrinters: PublicPrinterSnapshot[];
 }
 
 const POLL_MS = 20000;
 
 export function PrinterGrid({ initialPrinters }: Props) {
-  const [printers, setPrinters] = useState<PrinterSnapshot[]>(initialPrinters);
+  const [printers, setPrinters] = useState<PublicPrinterSnapshot[]>(initialPrinters);
 
   const refresh = useCallback(async () => {
     try {
       const res = await fetch("/api/printers", { cache: "no-store" });
       if (!res.ok) return;
-      const data = (await res.json()) as PrinterSnapshot[];
+      const data = (await res.json()) as PublicPrinterSnapshot[];
       setPrinters(data);
     } catch {
       /* leave last known state in place */
@@ -59,7 +59,7 @@ export function PrinterGrid({ initialPrinters }: Props) {
         <div className="grid">
           {printers.map((p) => (
             <PrinterCard
-              key={p.serial}
+              key={p.id}
               printer={p}
               imageSrc={printerImage(p.model ?? p.name)}
             />
