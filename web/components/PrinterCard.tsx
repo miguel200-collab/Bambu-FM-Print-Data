@@ -1,3 +1,4 @@
+import { PrintProgress } from "@/components/PrintProgress";
 import { StatusBadge } from "@/components/StatusBadge";
 import type { PublicPrinterSnapshot } from "@/lib/publicPrinters";
 
@@ -22,6 +23,12 @@ export function PrinterCard({ printer, imageSrc }: Props) {
       </div>
 
       <img className="printer-image" src={imageSrc} alt="" aria-hidden="true" />
+
+      <PrintProgress
+        state={printer.state}
+        mc_percent={printer.mc_percent}
+        mc_remaining_minutes={printer.mc_remaining_minutes}
+      />
 
       <div className="metrics">
         <div className="metric">

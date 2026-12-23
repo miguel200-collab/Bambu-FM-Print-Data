@@ -28,5 +28,30 @@ describe("PrinterCard", () => {
     expect(html).toContain("bracket");
     expect(html).not.toContain(NETID);
     expect(html).not.toContain(`${NETID}_`);
+    expect(html).not.toContain("print-progress");
+  });
+
+  it("renders progress for an active print", () => {
+    const html = renderToStaticMarkup(
+      createElement(PrinterCard, {
+        imageSrc: "/printers/x1c.svg",
+        printer: {
+          id: "the_allee",
+          name: "The Allee",
+          connected: true,
+          state: "RUNNING",
+          subtask_name: "bracket",
+          nozzle_temper: 218,
+          bed_temper: 60,
+          filament_type: "PLA",
+          mc_percent: 42,
+          mc_remaining_minutes: 73,
+        },
+      }),
+    );
+
+    expect(html).toContain("print-progress");
+    expect(html).toContain("42%");
+    expect(html).toContain("1h 13m left");
   });
 });

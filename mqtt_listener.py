@@ -31,6 +31,9 @@ log = logging.getLogger(__name__)
 # States that mean "a print is actively in progress"
 _ACTIVE_STATES = {"RUNNING", "PREPARE"}
 
+# States where Bambu mc_percent / mc_remaining_time apply to the current job
+_PROGRESS_STATES = _ACTIVE_STATES | {"PAUSE"}
+
 # States that mean "the print job has ended"
 _TERMINAL_STATES = {"FINISH", "FAILED"}
 
@@ -89,6 +92,8 @@ class PrinterMonitor:
         self._bed_temper: Optional[float] = None
         self._filament_type: Optional[str] = None
         self._print_error: Optional[int] = None
+        self._mc_percent: Optional[int] = None
+        self._mc_remaining_minutes: Optional[int] = None
         self._gcode_state: Optional[str] = None
         # Camera JPEG URL reported by the printer (from the ipcam topic).
         self._camera_url: Optional[str] = None
@@ -151,6 +156,8 @@ class PrinterMonitor:
                 "bed_temper": self._bed_temper,
                 "filament_type": self._filament_type,
                 "camera_url": self._camera_url,
+                "mc_percent": self._mc_percent,
+                "mc_remaining_minutes": self._mc_remaining_minutes,
             }
 
     def camera_url(self) -> Optional[str]:
@@ -359,6 +366,19 @@ class PrinterMonitor:
             if "bed_temper" in print_data:
                 self._bed_temper = print_data["bed_temper"]
 
+            state_raw = print_data.get("gcode_state", self._gcode_state)
+            state = state_raw.upper() if isinstance(state_raw, str) else ""
+            if state in _PROGRESS_STATES:
+                pct = self._parse_mc_percent(print_data.get("mc_percent"))
+                if pct is not None:
+                    self._mc_percent = pct
+                remaining = self._parse_mc_remaining_minutes(print_data.get("mc_remaining_time"))
+                if remaining is not None:
+                    self._mc_remaining_minutes = remaining
+            else:
+                self._mc_percent = None
+                self._mc_remaining_minutes = None
+
             # Capture a non-zero print_error so a future team can see why a job failed.
             err = print_data.get("print_error")
             if err:
@@ -369,6 +389,33 @@ class PrinterMonitor:
 
             # Filament type: try vt_tray (non-AMS) first, then first AMS tray.
             self._filament_type = self._extract_filament(print_data) or self._filament_type
+
+    @staticmethod
+    def _parse_mc_number(raw: object) -> Optional[int]:
+        if raw is None or isinstance(raw, bool):
+            return None
+        if isinstance(raw, (int, float)):
+            return int(raw)
+        if isinstance(raw, str):
+            try:
+                return int(float(raw))
+            except ValueError:
+                return None
+        return None
+
+    @staticmethod
+    def _parse_mc_percent(raw: object) -> Optional[int]:
+        pct = PrinterMonitor._parse_mc_number(raw)
+        if pct is None:
+            return None
+        return max(0, min(100, pct))
+
+    @staticmethod
+    def _parse_mc_remaining_minutes(raw: object) -> Optional[int]:
+        mins = PrinterMonitor._parse_mc_number(raw)
+        if mins is None:
+            return None
+        return max(0, mins)
 
     @staticmethod
     def _extract_filament(print_data: dict) -> Optional[str]:

@@ -37,6 +37,26 @@ describe("publicPrinters", () => {
     expect(rows[0].id).toBe("the_allee");
   });
 
+  it("allows progress fields without leaking secrets or NetIDs", () => {
+    const rows = toPublicPrinters([
+      {
+        id: "the_allee",
+        name: "The Allee",
+        connected: true,
+        state: "RUNNING",
+        subtask_name: "bracket",
+        mc_percent: 50,
+        mc_remaining_minutes: 30,
+        nozzle_temper: 220,
+        bed_temper: 60,
+        filament_type: "PLA",
+      },
+    ]);
+    expect(publicPrintersLeak(rows)).toBe(false);
+    expect(rows[0].mc_percent).toBe(50);
+    expect(rows[0].mc_remaining_minutes).toBe(30);
+  });
+
   it("detects leaks in raw payloads", () => {
     expect(publicPrintersLeak([{ serial: "x", name: "p", connected: true }])).toBe(true);
     expect(publicPrintersLeak([{ name: "p", connected: true, subtask_name: "ab12_file" }])).toBe(

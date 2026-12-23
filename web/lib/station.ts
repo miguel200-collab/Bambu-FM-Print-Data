@@ -27,6 +27,10 @@ export interface PrinterSnapshot {
   bed_temper: number | null;
   filament_type: string | null;
   camera_url?: string | null;
+  /** From Bambu MQTT `mc_percent` when the station is on a new enough build. */
+  mc_percent?: number | null;
+  /** From Bambu MQTT `mc_remaining_time` (minutes). */
+  mc_remaining_minutes?: number | null;
 }
 
 export async function fetchPrinters(): Promise<PrinterSnapshot[]> {

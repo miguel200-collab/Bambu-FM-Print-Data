@@ -46,6 +46,8 @@ export interface PublicPrinterSnapshot {
   bed_temper: number | null;
   filament_type: string | null;
   model?: string | null;
+  mc_percent?: number | null;
+  mc_remaining_minutes?: number | null;
 }
 
 /** Defense-in-depth sanitizer when proxying station JSON to the browser. */
@@ -67,6 +69,9 @@ export function toPublicPrinter(raw: Record<string, unknown>): PublicPrinterSnap
     bed_temper: typeof raw.bed_temper === "number" ? raw.bed_temper : null,
     filament_type: typeof raw.filament_type === "string" ? raw.filament_type : null,
     model: typeof raw.model === "string" ? raw.model : null,
+    mc_percent: typeof raw.mc_percent === "number" ? raw.mc_percent : null,
+    mc_remaining_minutes:
+      typeof raw.mc_remaining_minutes === "number" ? raw.mc_remaining_minutes : null,
   };
 }
 

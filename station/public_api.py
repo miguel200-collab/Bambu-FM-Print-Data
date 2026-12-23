@@ -24,6 +24,8 @@ def public_printer_snapshot(monitor: PrinterMonitor) -> dict:
         "nozzle_temper": raw.get("nozzle_temper"),
         "bed_temper": raw.get("bed_temper"),
         "filament_type": raw.get("filament_type"),
+        "mc_percent": raw.get("mc_percent"),
+        "mc_remaining_minutes": raw.get("mc_remaining_minutes"),
     }
 
 

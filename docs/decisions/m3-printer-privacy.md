@@ -43,3 +43,11 @@ Station-side camera proxy still resolves printers by serial on `GET /api/printer
 **Finding:** No browser code calls the station directly (`PrinterGrid` / `ConnectionPill` poll same-origin `/api/printers`; `cameraUrl()` is unused). `main.py` does not pass `cors_origins` into `create_app` today.
 
 **Decision:** Skip M4 in this PR — no direct browser→station traffic to protect with tightened CORS; wiring `cors_origins` from config would be behavior change without a verified caller list.
+
+## 2026-12-23 — Print progress on public `/api/printers` (PR #1 stack)
+
+**Context:** Progress bar work adds `mc_percent` and `mc_remaining_minutes` from Bambu MQTT. They are non-identifying telemetry (no IP, serial, access code, or NetID).
+
+**Decision:** Include both fields in `station.public_api.public_printer_snapshot()` and `web/lib/publicPrinters.ts` allowlist. Job names still pass through `public_job_display_name()`. Privacy tests assert progress values pass through without forbidden keys or NetID substrings.
+
+**Merge order (stack on `main`, one PR at a time):** merge PR #1 (progress bar) first, then PR #2 (shared poll), then PR #3 (test hardening). PRs #2–#3 target `main`; after each earlier PR merges, the next PR’s diff shrinks to its own commits.

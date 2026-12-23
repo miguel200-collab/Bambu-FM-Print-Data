@@ -335,6 +335,31 @@ a {
   color: var(--status-offline);
 }
 
+/* ---------- Print progress ---------- */
+.print-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.print-progress-track {
+  height: 6px;
+  background: var(--bg-sunken);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.print-progress-fill {
+  height: 100%;
+  background: var(--status-running);
+  transition: width 0.35s ease;
+}
+.print-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  letter-spacing: 0.04em;
+}
+
 /* ---------- Printer illustration ---------- */
 .printer-image {
   width: 100%;
