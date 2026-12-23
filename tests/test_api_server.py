@@ -35,13 +35,20 @@ class FakeWatcher:
         self.blobs.append(blob)
 
 
-def make_client(secret=SECRET, watcher=None, email=False, monitors=None):
+def make_client(
+    secret=SECRET,
+    watcher=None,
+    email=False,
+    monitors=None,
+    inbox_dir=None,
+):
     monitors = [FakeMonitor()] if monitors is None else monitors
     app = api_server.create_app(
         lambda: monitors,
         watcher=watcher,
         webhook_secret=secret,
         email_labels_enabled=email,
+        inbox_dir=inbox_dir,
         now_fn=lambda: NOW,
     )
     return TestClient(app)
@@ -318,3 +325,72 @@ def test_email_labels_when_enabled(seeded):
     assert r.status_code == 200
     row = db.get_job("job-1")
     assert (row["user_label"], row["label_source"]) == (0, "email")
+
+
+def test_personal_label_without_upload_token(seeded):
+    c = make_client()
+    r = c.post("/api/label-webhook", headers=KEY, json={
+        "job_id": "job-1",
+        "outcome": "succeeded",
+        "source": "personal",
+        "netid": "ab123",
+    })
+    assert r.status_code == 200
+    assert db.get_job("job-1")["label_source"] == "personal"
+
+
+def test_personal_label_rejects_other_netid(seeded):
+    c = make_client()
+    r = c.post("/api/label-webhook", headers=KEY, json={
+        "job_id": "job-1",
+        "outcome": "failed",
+        "source": "personal",
+        "netid": "cd456",
+    })
+    assert r.status_code == 403
+
+
+def test_uploader_prints_requires_matching_label_token(seeded):
+    c = make_client()
+    token = db.ensure_label_token("u1")
+    body = {"netid": "ab123", "label_tokens": [token]}
+    r = c.post("/api/uploader-prints", headers=KEY, json=body)
+    assert r.status_code == 200
+    assert [p["job_id"] for p in r.json()["prints"]] == ["job-1"]
+    assert c.post("/api/uploader-prints", headers=KEY, json={"netid": "ab123", "label_tokens": []}).json()["prints"] == []
+    wrong = c.post("/api/uploader-prints", headers=KEY, json={
+        "netid": "ab123", "label_tokens": ["wrong-token-value-thirty-two-chars-xx"],
+    })
+    assert wrong.json()["prints"] == []
+
+
+def test_archive_download_serves_only_archived_path(seeded, tmp_path):
+    inbox = tmp_path / "inbox"
+    student = inbox / "ab123"
+    student.mkdir(parents=True)
+    archive_file = student / "ab123_benchy.gcode.3mf"
+    archive_file.write_bytes(b"payload-bytes")
+    db.set_upload_archive("u1", "ab123/ab123_benchy.gcode.3mf", "a" * 64, len(b"payload-bytes"))
+
+    job_uuid = "123e4567-e89b-42d3-a456-426614174000"
+    make_job(job_uuid, "ab123_benchy", start=iso(T0 + timedelta(hours=1)), end=iso(T0 + timedelta(hours=2)))
+    c = make_client(inbox_dir=inbox)
+
+    mint = c.post("/api/archive-download-token", headers=KEY, json={
+        "netid": "ab123", "job_id": job_uuid,
+    })
+    assert mint.status_code == 200
+    token = mint.json()["token"]
+    dl = c.get(f"/api/archive-download?d={token}")
+    assert dl.status_code == 200
+    assert dl.content == b"payload-bytes"
+
+    bad_netid = c.post("/api/archive-download-token", headers=KEY, json={
+        "netid": "cd456", "job_id": job_uuid,
+    })
+    assert bad_netid.status_code == 403
+
+    db.set_upload_archive("u1", "../evil.gcode.3mf", "b" * 64, 3)
+    assert c.post("/api/archive-download-token", headers=KEY, json={
+        "netid": "ab123", "job_id": job_uuid,
+    }).status_code == 500

@@ -8,6 +8,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
   vi.stubEnv("STATION_API_URL", "https://station.example");
   vi.stubEnv("STATION_WEBHOOK_SECRET", "shh");
+  vi.stubEnv("PERSONAL_PRINT_LINKS_ENABLED", "false");
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -62,6 +63,13 @@ describe("GET /api/my-prints", () => {
     fetchMock.mockResolvedValueOnce(new Response("boom", { status: 500 }));
     res = await get("?netid=ab123");
     expect(res.status).toBe(502);
+  });
+
+  it("410 when personal print links are enabled", async () => {
+    vi.stubEnv("PERSONAL_PRINT_LINKS_ENABLED", "true");
+    const res = await get("?netid=ab123");
+    expect(res.status).toBe(410);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("says the station is offline when it cannot be reached or is not configured", async () => {

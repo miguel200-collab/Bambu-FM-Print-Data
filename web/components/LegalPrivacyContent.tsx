@@ -1,4 +1,5 @@
 import { PrivacyDeletionContact, PrivacyQuestionsContact } from "@/components/LegalContact";
+import { DEFAULT_PERSONAL_LINK_TTL_DAYS } from "@/lib/personalPrintLinks";
 import type { SiteLegalConfig } from "@/lib/siteLegal";
 import { formatLegalLastUpdated } from "@/lib/siteLegal";
 
@@ -51,6 +52,23 @@ export function LegalPrivacyContent({ config }: { config: SiteLegalConfig }) {
           sent today.
         </li>
       </ul>
+
+      <h2>Personal print history links (if enabled)</h2>
+      <p>
+        When the lab enables personal print links, you can request a signed link to your recent print
+        history. The link expires after <strong>{DEFAULT_PERSONAL_LINK_TTL_DAYS} days</strong> by
+        default (the lab may set a different lifetime). The site emails the link to{" "}
+        <span className="mono">
+          &lt;{config.studentIdLabel.toLowerCase()}&gt;@{config.printFinishedEmailDomain}
+        </span>{" "}
+        through {config.optionalEmailProviderName}. The link page lists only that{" "}
+        {config.studentIdLabel}&apos;s prints, lets you label outcomes, and download your archived
+        files via short-lived URLs that go <strong>directly to the lab station</strong> (the Vercel
+        site mints the token; it does not stream file bytes). Requesting a link is rate-limited per{" "}
+        {config.studentIdLabel} and per network address. While this feature is on, listing prints by
+        typing a {config.studentIdLabel} on the public label page is disabled in favor of the signed
+        link. The feature is <strong>off unless the lab enables it</strong>.
+      </p>
 
       <h2>Why we use it</h2>
       <p>

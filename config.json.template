@@ -36,7 +36,8 @@
     "api_host": "0.0.0.0",
     "api_port": 8080,
     "poll_interval_s": 0,
-    "inbox_dir": "C:\\BambuSubmissions"
+    "inbox_dir": "C:\\BambuSubmissions",
+    "download_token_ttl_s": 300
   },
   "labels": {
     "era": 1,

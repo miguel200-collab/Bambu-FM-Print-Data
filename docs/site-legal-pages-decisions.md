@@ -12,6 +12,7 @@
 | 6 | Vitest renders pages via `react-dom/server` | Matches `PrinterCard.test.ts`; no new test dependencies. `siteLegal.test.ts` asserts no Cornell leak with an Example University config. |
 | 8 | Empty institution/accessibility URLs hide links/sections | `envStrPresent` distinguishes unset env (use default) from `""` (hide). Footer includes institution privacy link when URL set. |
 | 9 | Privacy copy matches station behavior | Backups via synced folder (`run_backup.bat`), blob delete + retry, features/hashes/families, logs with NetIDs, optional email off by default. |
+| 10 | Personal print links (PR #9) | Privacy section worded “if enabled”; nav via `SiteTopbar`; My prints UI strings in `siteLegal`; `RequestPersonalLink` uses config for ID label and email domain. |
 | 7 | Did not touch `PrinterCard.tsx`, `app/api/printers/route.ts`, or label API flow | Open PRs #1, #2, #7 overlap risk — this branch is based on `239b405` only. |
 
 ## TODO before production

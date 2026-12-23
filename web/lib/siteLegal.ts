@@ -33,6 +33,9 @@ export type SiteLegalConfig = {
   blobHostingProviderName: string;
   backupSyncProviderNames: string;
   optionalEmailProviderName: string;
+  myPrintsPageTitle: string;
+  myPrintsPageDescription: string;
+  myPrintsRequestDescription: string;
 };
 
 /** Cornell Tech MakerLAB — this deployment's defaults. */
@@ -66,6 +69,9 @@ export const DEFAULT_SITE_LEGAL: SiteLegalConfig = {
   blobHostingProviderName: "Vercel",
   backupSyncProviderNames: "OneDrive, Google Drive, or similar cloud sync",
   optionalEmailProviderName: "Resend",
+  myPrintsPageTitle: "My prints — MakerLAB // Cornell Tech",
+  myPrintsPageDescription: "Your private MakerLAB print history.",
+  myPrintsRequestDescription: "Request a private link to your MakerLAB print history.",
 };
 
 type EnvSource = Record<string, string | undefined>;
@@ -144,6 +150,17 @@ export function getSiteLegalConfig(env: EnvSource = process.env): SiteLegalConfi
       env,
       "SITE_OPTIONAL_EMAIL_PROVIDER_NAME",
       d.optionalEmailProviderName,
+    ),
+    myPrintsPageTitle: envStr(env, "SITE_MY_PRINTS_PAGE_TITLE", d.myPrintsPageTitle),
+    myPrintsPageDescription: envStr(
+      env,
+      "SITE_MY_PRINTS_PAGE_DESCRIPTION",
+      d.myPrintsPageDescription,
+    ),
+    myPrintsRequestDescription: envStr(
+      env,
+      "SITE_MY_PRINTS_REQUEST_DESCRIPTION",
+      d.myPrintsRequestDescription,
     ),
   };
 }

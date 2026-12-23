@@ -33,6 +33,9 @@ function baseConfig(overrides: Partial<SiteLegalConfig>): SiteLegalConfig {
     blobHostingProviderName: "Host",
     backupSyncProviderNames: "Cloud",
     optionalEmailProviderName: "Mail",
+    myPrintsPageTitle: "My prints",
+    myPrintsPageDescription: "desc",
+    myPrintsRequestDescription: "req",
     ...overrides,
   };
 }

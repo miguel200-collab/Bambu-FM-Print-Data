@@ -47,6 +47,7 @@ export interface MyPrint {
   user_label: number | null; // 0 = succeeded, 1 = failed, null = not labeled yet
   label_source: string | null;
   match_confidence: string;
+  downloadable?: boolean;
 }
 
 export interface MyPrintsResponse {

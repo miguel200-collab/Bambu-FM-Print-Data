@@ -1,7 +1,7 @@
 import { ThemeToggle } from "@/components/ThemeToggle";
 import type { SiteLegalConfig } from "@/lib/siteLegal";
 
-type NavActive = "printers" | "submit" | "label" | null;
+type NavActive = "printers" | "submit" | "label" | "myprints" | null;
 
 type Props = {
   config: SiteLegalConfig;
@@ -9,6 +9,7 @@ type Props = {
   printersHref?: string;
   submitHref?: string;
   showAbout?: boolean;
+  showMyPrints?: boolean;
 };
 
 export function SiteTopbar({
@@ -17,6 +18,7 @@ export function SiteTopbar({
   printersHref = "/",
   submitHref = "/#submit",
   showAbout = false,
+  showMyPrints = true,
 }: Props) {
   return (
     <header className="topbar">
@@ -38,6 +40,11 @@ export function SiteTopbar({
           <a href="/label" className={active === "label" ? "active" : undefined}>
             Label
           </a>
+          {showMyPrints ? (
+            <a href="/my-prints/request" className={active === "myprints" ? "active" : undefined}>
+              My prints
+            </a>
+          ) : null}
           {showAbout ? <a href="#about">About</a> : null}
         </nav>
         <div className="topbar-right">

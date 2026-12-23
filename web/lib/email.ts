@@ -59,6 +59,25 @@ export interface SendInput extends EmailContent {
   to: string;
 }
 
+export function buildPersonalPrintLinkEmail({ link, days }: { link: string; days: number }): EmailContent {
+  const subject = "Your MakerLAB print history link";
+  const text = [
+    "Here is your personal link to view, label, and download your recent MakerLAB prints.",
+    "",
+    link,
+    "",
+    `The link works for ${days} day${days === 1 ? "" : "s"}. You can request a new one from the site at any time.`,
+    "",
+    "If you did not request this, you can ignore this email.",
+  ].join("\n");
+
+  const html = `<p>Here is your personal link to view, label, and download your recent MakerLAB prints.</p>
+<p><a href="${escapeHtml(link)}">Open my prints</a></p>
+<p style="color:#666;font-size:12px">The link works for ${days} day${days === 1 ? "" : "s"}. You can request a new one from the site at any time.</p>
+<p style="color:#666;font-size:12px">If you did not request this, you can ignore this email.</p>`;
+  return { subject, text, html };
+}
+
 export async function sendViaResend(
   { apiKey, from, to, subject, text, html }: SendInput,
   fetchImpl: typeof fetch = fetch,

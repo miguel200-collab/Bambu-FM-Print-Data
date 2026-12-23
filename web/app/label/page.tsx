@@ -5,6 +5,7 @@ import { SiteTopbar } from "@/components/SiteTopbar";
 import { getSiteLegalConfig } from "@/lib/siteLegal";
 import { FAILURE_DEFINITION } from "@/lib/labeling";
 import { resolveLabelLink } from "@/lib/labelLinks";
+import { personalPrintLinksEnabled } from "@/lib/personalPrintLinks";
 
 // Depends on the ?t= query string (future email links).
 export const dynamic = "force-dynamic";
@@ -25,6 +26,7 @@ export default function LabelPage({
   const t = typeof searchParams.t === "string" ? searchParams.t : undefined;
   const { linked, problem } = resolveLabelLink(t);
   const legal = getSiteLegalConfig();
+  const personalOn = personalPrintLinksEnabled();
 
   return (
     <>
@@ -55,10 +57,9 @@ export default function LabelPage({
           {linked ? (
             <LabelByLink token={linked.token} filename={linked.filename} printer={linked.printer} />
           ) : (
-            <LabelPrints />
+            <LabelPrints personalLinksEnabled={personalOn} />
           )}
         </section>
-
       </main>
     </>
   );

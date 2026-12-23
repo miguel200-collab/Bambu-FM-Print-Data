@@ -42,6 +42,9 @@ const EXAMPLE_LAB_CONFIG: SiteLegalConfig = {
   blobHostingProviderName: "ExampleHost",
   backupSyncProviderNames: "Example Cloud sync",
   optionalEmailProviderName: "ExampleMail",
+  myPrintsPageTitle: "My prints — Fab Lab",
+  myPrintsPageDescription: "Private history",
+  myPrintsRequestDescription: "Request link",
 };
 
 describe("getSiteLegalConfig", () => {
