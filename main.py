@@ -243,6 +243,8 @@ def _start_station_services(
             watcher=watcher,
             webhook_secret=web_cfg.get("webhook_secret") or None,
             email_labels_enabled=bool(labels_cfg.get("email_enabled", False)),
+            inbox_dir=Path(web_cfg["inbox_dir"]) if web_cfg.get("inbox_dir") else None,
+            download_token_ttl_s=int(web_cfg.get("download_token_ttl_s", 300) or 300),
         )
         #region agent log
         _dbg("services.app_created", "create_app() returned", {"api_host": api_host,
