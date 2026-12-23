@@ -120,7 +120,10 @@ def test_happy_path_archives_deletes_blob_and_records_features(harness):
     assert row["design_family_id"] and row["attempt_index"] == 1
     assert row["gcode_md5"]
     conn = sqlite3.connect(db.DB_PATH)
-    assert conn.execute("SELECT layer_count FROM file_features").fetchone()[0] == 2
+    try:
+        assert conn.execute("SELECT layer_count FROM file_features").fetchone()[0] == 2
+    finally:
+        conn.close()
 
 
 def test_second_tweaked_upload_joins_the_family(harness):
@@ -166,7 +169,11 @@ def test_non_zip_file_is_archived_and_recorded_as_unreadable(harness):
     assert harness.deleted == [blob()]
     row = upload_row()
     assert row["file_sha256"] and row["design_family_id"] is None
-    err = sqlite3.connect(db.DB_PATH).execute("SELECT error FROM file_features").fetchone()[0]
+    conn = sqlite3.connect(db.DB_PATH)
+    try:
+        err = conn.execute("SELECT error FROM file_features").fetchone()[0]
+    finally:
+        conn.close()
     assert "not a valid" in err
 
 
@@ -179,7 +186,11 @@ def test_identical_resubmission_reuses_the_stored_extraction(harness, monkeypatc
     monkeypatch.setattr(gf, "extract_features", lambda p: calls.append(p) or real(p))
     harness.watcher._process_blob(blob(filename="a_again.gcode.3mf"))   # same bytes
     assert calls == []                                                   # cache hit
-    assert sqlite3.connect(db.DB_PATH).execute("SELECT COUNT(*) FROM file_features").fetchone()[0] == 1
+    conn = sqlite3.connect(db.DB_PATH)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM file_features").fetchone()[0] == 1
+    finally:
+        conn.close()
 
 
 def test_download_failure_marks_failed_keeps_blob_and_records_no_features(harness):
@@ -232,7 +243,11 @@ def test_plain_3mf_model_warns_that_it_has_no_gcode(harness, caplog):
     assert "contains no G-code" in caplog.text
     assert upload_row()["upload_status"] == "done"
     assert upload_row()["design_family_id"] is None
-    assert sqlite3.connect(db.DB_PATH).execute("SELECT is_sliced FROM file_features").fetchone()[0] == 0
+    conn = sqlite3.connect(db.DB_PATH)
+    try:
+        assert conn.execute("SELECT is_sliced FROM file_features").fetchone()[0] == 0
+    finally:
+        conn.close()
 
 
 # =========================================================================== real HTTP behaviour (MockTransport)
@@ -757,8 +772,12 @@ def test_retry_missing_sha_or_size_skips_delete(harness):
     harness.payload = good_3mf_bytes(harness.tmp_path)
     harness.watcher._process_blob(b)
     upload_id = upload_row()["upload_id"]
-    with sqlite3.connect(db.DB_PATH) as conn:
+    conn = sqlite3.connect(db.DB_PATH)
+    try:
         conn.execute("UPDATE uploads SET file_sha256 = NULL WHERE upload_id = ?", (upload_id,))
+        conn.commit()
+    finally:
+        conn.close()
     deletes = []
     harness.watcher._delete_blob = lambda blob: deletes.append(blob) or True
     harness.watcher._retry_pending_deletes([b], list_complete=True)
@@ -818,13 +837,16 @@ def test_delete_rejects_disallowed_url_without_http(plain, mock_http):
 
 
 def _upload_archive_path(upload_id: str) -> str:
-    with sqlite3.connect(db.DB_PATH) as conn:
+    conn = sqlite3.connect(db.DB_PATH)
+    try:
         conn.row_factory = sqlite3.Row
         row = conn.execute(
             "SELECT archive_path FROM uploads WHERE upload_id = ?", (upload_id,),
         ).fetchone()
         assert row is not None
         return row["archive_path"]
+    finally:
+        conn.close()
 
 
 def test_retry_skips_when_archive_file_missing(harness):
@@ -845,8 +867,12 @@ def test_retry_skips_on_sha_mismatch(harness):
     harness.payload = good_3mf_bytes(harness.tmp_path)
     harness.watcher._process_blob(b)
     upload_id = upload_row()["upload_id"]
-    with sqlite3.connect(db.DB_PATH) as conn:
+    conn = sqlite3.connect(db.DB_PATH)
+    try:
         conn.execute("UPDATE uploads SET file_sha256 = ? WHERE upload_id = ?", ("0" * 64, upload_id))
+        conn.commit()
+    finally:
+        conn.close()
     harness.watcher._delete_blob = lambda blob: pytest.fail("must not delete")
     harness.watcher._retry_pending_deletes([b], list_complete=True)
     assert upload_row()["blob_deleted"] == 0

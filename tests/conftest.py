@@ -6,9 +6,20 @@ is redirected to a temp file, so tests can never touch the real print_dataset.db
 
 from __future__ import annotations
 
+import gc
+import sqlite3
+
 import pytest
 
 import database as db
+
+
+def _sqlite_connection_is_open(conn: sqlite3.Connection) -> bool:
+    try:
+        conn.execute("SELECT 1")
+    except sqlite3.ProgrammingError:
+        return False
+    return True
 
 
 @pytest.fixture(autouse=True)
@@ -18,6 +29,26 @@ def isolate_dataset(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", path)
     monkeypatch.setattr(db, "_current_era", 1)
     return path
+
+
+@pytest.fixture(autouse=True)
+def no_leaked_sqlite_connections(monkeypatch):
+    """Fail the test that leaves a sqlite3 connection open."""
+    opened: list[sqlite3.Connection] = []
+    real_connect = sqlite3.connect
+
+    def tracking_connect(*args, **kwargs):
+        conn = real_connect(*args, **kwargs)
+        opened.append(conn)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", tracking_connect)
+    yield
+    gc.collect()
+    leaked = [conn for conn in opened if _sqlite_connection_is_open(conn)]
+    for conn in leaked:
+        conn.close()
+    assert leaked == [], f"{len(leaked)} sqlite connection(s) still open after the test"
 
 
 @pytest.fixture

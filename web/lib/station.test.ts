@@ -9,11 +9,13 @@ describe("fetchPrinters", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.resetModules();
+    vi.restoreAllMocks();
     delete process.env.STATION_API_URL;
     delete process.env.NEXT_PUBLIC_STATION_API_URL;
   });
 
   it("aborts a hung station fetch within the 4 s timeout", async () => {
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
     const fetchMock = vi.fn(
       (_url: string, init?: RequestInit) =>
         new Promise<Response>((_resolve, reject) => {
@@ -24,17 +26,15 @@ describe("fetchPrinters", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
 
-    const { fetchPrinters, STATION_FETCH_TIMEOUT_MS } = await import("@/lib/station");
+    const { fetchPrinters } = await import("@/lib/station");
     const pending = fetchPrinters();
+    expect(timeoutSpy).toHaveBeenCalledWith(4000);
     await expect(pending).rejects.toThrow();
     await expect(
       Promise.race([
         pending,
         new Promise((_, reject) =>
-          setTimeout(
-            () => reject(new Error(`fetchPrinters did not abort within ${STATION_FETCH_TIMEOUT_MS}ms`)),
-            STATION_FETCH_TIMEOUT_MS + 500,
-          ),
+          setTimeout(() => reject(new Error("fetchPrinters did not abort within 4000ms")), 4500),
         ),
       ]),
     ).rejects.toThrow();

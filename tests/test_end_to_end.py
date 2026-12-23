@@ -115,7 +115,11 @@ def test_a_students_whole_journey(system):
 
     # --- 2. they print it from Bambu Farm Manager (the printer reports the file name) ----------
     run_print(system, "ab123_bracket")
-    job = [j for j in sqlite3.connect(db.DB_PATH).execute("SELECT job_id, era, final_state FROM print_jobs")][0]
+    conn = sqlite3.connect(db.DB_PATH)
+    try:
+        job = [j for j in conn.execute("SELECT job_id, era, final_state FROM print_jobs")][0]
+    finally:
+        conn.close()
     assert job[1] == 2 and job[2] == "FINISH"
 
     # --- 3. they open the label page: it lists exactly that print -----------------------------
@@ -151,7 +155,10 @@ def test_a_students_whole_journey(system):
     assert snap["row_counts"]["print_jobs"] == 1 and snap["row_counts"]["file_features"] == 1
     assert snap["archive"]["copied"] == 1
     restored = sqlite3.connect(snap["snapshot"])
-    assert restored.execute("SELECT user_label FROM print_jobs").fetchone()[0] == 1
+    try:
+        assert restored.execute("SELECT user_label FROM print_jobs").fetchone()[0] == 1
+    finally:
+        restored.close()
 
 
 def test_iterating_on_a_design_builds_a_family_and_each_print_is_matched(system):
@@ -167,15 +174,17 @@ def test_iterating_on_a_design_builds_a_family_and_each_print_is_matched(system)
     assert (v1["attempt_index"], v2["attempt_index"]) == (1, 2)
 
     conn = sqlite3.connect(db.DB_PATH)
-    diff = json.loads(conn.execute("SELECT config_diff FROM uploads WHERE attempt_index = 2").fetchone()[0])
-    assert diff == {"sparse_infill_density": ["15%", "40%"], "wall_loops": ["2", "4"]}
-
-    mine = system.client.get("/api/my-prints?netid=ab123", headers=KEY).json()["prints"]
-    assert sorted(p["filename"] for p in mine) == ["bracket_v1", "bracket_v2"]
-    assert {p["match_confidence"] for p in mine} == {"exact"}
-    # joined view an analyst would build: job outcome <- upload <- family attempt
-    states = {j[0]: j[1] for j in conn.execute("SELECT subtask_name, final_state FROM print_jobs")}
-    assert states == {"ab123_bracket_v1": "FAILED", "ab123_bracket_v2": "FINISH"}
+    try:
+        diff = json.loads(conn.execute("SELECT config_diff FROM uploads WHERE attempt_index = 2").fetchone()[0])
+        assert diff == {"sparse_infill_density": ["15%", "40%"], "wall_loops": ["2", "4"]}
+        mine = system.client.get("/api/my-prints?netid=ab123", headers=KEY).json()["prints"]
+        assert sorted(p["filename"] for p in mine) == ["bracket_v1", "bracket_v2"]
+        assert {p["match_confidence"] for p in mine} == {"exact"}
+        # joined view an analyst would build: job outcome <- upload <- family attempt
+        states = {j[0]: j[1] for j in conn.execute("SELECT subtask_name, final_state FROM print_jobs")}
+        assert states == {"ab123_bracket_v1": "FAILED", "ab123_bracket_v2": "FINISH"}
+    finally:
+        conn.close()
 
 
 def test_a_bad_upload_never_takes_the_pipeline_down(system):

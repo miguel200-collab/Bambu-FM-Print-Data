@@ -135,8 +135,12 @@ def test_tweaked_reupload_joins_the_family_with_a_config_diff(tmp_db, tmp_path):
     assert b["design_family_id"] == a["design_family_id"]
     assert b["attempt_index"] == 2
     assert b["config_diff"] == {"sparse_infill_density": ["15%", "25%"]}
-    stored = sqlite3.connect(tmp_db).execute(
-        "SELECT config_diff FROM uploads WHERE upload_id='u2'").fetchone()[0]
+    conn = sqlite3.connect(tmp_db)
+    try:
+        stored = conn.execute(
+            "SELECT config_diff FROM uploads WHERE upload_id='u2'").fetchone()[0]
+    finally:
+        conn.close()
     assert json.loads(stored) == b["config_diff"]
 
 
@@ -207,7 +211,11 @@ def test_identical_file_is_stored_once_but_counts_as_another_attempt(tmp_db, tmp
     out = db.record_upload_features("u2", sha, db.get_file_features(sha))
     assert out["attempt_index"] == 2 and out["config_diff"] == {}
     assert row("u1")["file_sha256"] == row("u2")["file_sha256"] == sha
-    n = sqlite3.connect(tmp_db).execute("SELECT COUNT(*) FROM file_features").fetchone()[0]
+    conn = sqlite3.connect(tmp_db)
+    try:
+        n = conn.execute("SELECT COUNT(*) FROM file_features").fetchone()[0]
+    finally:
+        conn.close()
     assert n == 1
 
 
@@ -225,7 +233,11 @@ def test_recording_twice_is_idempotent(tmp_db, tmp_path):
     path = tmp_path / "u1.gcode.3mf"
     out2 = db.record_upload_features("u1", gf.sha256_file(path), gf.extract_features(path))
     assert out2["design_family_id"] == out1["design_family_id"]
-    count = sqlite3.connect(tmp_db).execute("SELECT upload_count FROM design_families").fetchone()[0]
+    conn = sqlite3.connect(tmp_db)
+    try:
+        count = conn.execute("SELECT upload_count FROM design_families").fetchone()[0]
+    finally:
+        conn.close()
     assert count == 1
 
 
@@ -235,15 +247,22 @@ def test_plain_3mf_gets_features_row_but_no_family(tmp_db, tmp_path):
     out = db.record_upload_features("u1", gf.sha256_file(p), gf.extract_features(p))
     assert out == {"design_family_id": None, "attempt_index": None, "config_diff": None}
     conn = sqlite3.connect(tmp_db)
-    assert conn.execute("SELECT is_sliced FROM file_features").fetchone()[0] == 0
-    assert conn.execute("SELECT COUNT(*) FROM design_families").fetchone()[0] == 0
+    try:
+        assert conn.execute("SELECT is_sliced FROM file_features").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM design_families").fetchone()[0] == 0
+    finally:
+        conn.close()
 
 
 def test_unreadable_file_is_recorded_not_retried_forever(tmp_db):
     add_upload("u1", "ab123", "ab123_x.gcode.3mf", T0)
     db.record_upload_features("u1", "f" * 64, gf.failed_result("not a valid 3MF/ZIP archive"))
     assert row("u1")["design_family_id"] is None
-    err = sqlite3.connect(tmp_db).execute("SELECT error FROM file_features").fetchone()[0]
+    conn = sqlite3.connect(tmp_db)
+    try:
+        err = conn.execute("SELECT error FROM file_features").fetchone()[0]
+    finally:
+        conn.close()
     assert "not a valid" in err
 
 
@@ -268,7 +287,11 @@ def test_get_file_features_cache_and_versioning(tmp_db, tmp_path):
 
 
 def test_file_features_table_has_every_curated_column(tmp_db):
-    cols = {r[1] for r in sqlite3.connect(tmp_db).execute("PRAGMA table_info(file_features)")}
+    conn = sqlite3.connect(tmp_db)
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(file_features)")}
+    finally:
+        conn.close()
     assert set(gf.CURATED_COLUMNS) <= cols
     assert {"file_sha256", "gcode_md5", "raw_json", "extractor_version", "is_sliced"} <= cols
 
@@ -285,6 +308,10 @@ def test_migration_adds_identity_columns_to_an_existing_uploads_table(tmp_path, 
     monkeypatch.setattr(db, "DB_PATH", path)
     monkeypatch.setattr(db, "_current_era", 1)
     db.init_db()
-    cols = {r[1] for r in sqlite3.connect(path).execute("PRAGMA table_info(uploads)")}
+    conn = sqlite3.connect(path)
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(uploads)")}
+    finally:
+        conn.close()
     assert {"file_sha256", "gcode_md5", "design_family_id", "attempt_index", "config_diff", "era"} <= cols
     assert [r["upload_id"] for r in db.list_uploads_for_backfill()] == ["u"]

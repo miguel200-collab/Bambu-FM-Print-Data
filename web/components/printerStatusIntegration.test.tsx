@@ -9,8 +9,8 @@ import { ConnectionPill } from "@/components/ConnectionPill";
 import { PrinterGrid } from "@/components/PrinterGrid";
 import { UploadForm } from "@/components/UploadForm";
 import { PrinterStatusProvider } from "@/components/PrinterStatusProvider";
-import { PRINTER_STATUS_POLL_MS } from "@/lib/printerStatusUtils";
 import type { PublicPrinterSnapshot } from "@/lib/publicPrinters";
+
 const SAMPLE: PublicPrinterSnapshot[] = [
   {
     id: "the_allee",
@@ -32,7 +32,7 @@ function HomeShell() {
     null,
     createElement(ConnectionPill),
     createElement(PrinterGrid),
-    createElement(UploadForm, { uploadLegal: undefined }),
+    createElement(UploadForm),
   );
 }
 
@@ -72,13 +72,19 @@ describe("shared printer status", () => {
     expect(fetchMock).toHaveBeenCalledWith("/api/printers", expect.objectContaining({ cache: "no-store" }));
 
     await act(async () => {
-      vi.advanceTimersByTime(PRINTER_STATUS_POLL_MS);
+      vi.advanceTimersByTime(8999);
+      await Promise.resolve();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      vi.advanceTimersByTime(1);
       await Promise.resolve();
     });
     expect(fetchMock).toHaveBeenCalledTimes(2);
 
     await act(async () => {
-      vi.advanceTimersByTime(PRINTER_STATUS_POLL_MS);
+      vi.advanceTimersByTime(9000);
       await Promise.resolve();
     });
     expect(fetchMock).toHaveBeenCalledTimes(3);

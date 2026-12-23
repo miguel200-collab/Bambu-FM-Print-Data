@@ -44,3 +44,27 @@ def test_the_checker_actually_catches_the_july_bugs():
     for snippet in ("def f():\n    log.info('x')\n", "TIMEOUT = 1\ndef g():\n    return _Timeout\n"):
         checker = Checker(ast.parse(snippet), filename="snippet.py")
         assert any(isinstance(m, messages.UndefinedName) for m in checker.messages)
+
+
+def _banned_simulate_helper_names(tree: ast.AST) -> list[str]:
+    names = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("_simulate_"):
+            names.append(node.name)
+    return names
+
+
+def test_tests_do_not_define_simulate_helpers_that_reimplement_production():
+    offenders = []
+    for path in sorted((REPO / "tests").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for name in _banned_simulate_helper_names(tree):
+            offenders.append(f"{path.relative_to(REPO)}:{name}")
+    assert offenders == [], (
+        "Drive the real production object instead of a _simulate_ helper: " + ", ".join(offenders)
+    )
+
+
+def test_the_simulate_helper_scan_catches_the_old_mutation_guard():
+    snippet = "def _simulate_transition_only_mc_progress(steps):\n    return 100\n"
+    assert _banned_simulate_helper_names(ast.parse(snippet)) == ["_simulate_transition_only_mc_progress"]
