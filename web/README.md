@@ -57,8 +57,7 @@ section in `../README.md`).
   clicks **Upload**, browses to their folder in the inbox, and selects their
   file. BFM ingests it into its Files tab. The student then clicks
   **Create → Direct to Print** and picks a matching idle printer.
-- The "target printer" dropdown on the upload form is optional metadata only —
-  the human picks the printer in BFM, not from the website.
+- Blob pathnames always encode target `any`; students choose the printer only in BFM.
 
 ## How labeling works
 

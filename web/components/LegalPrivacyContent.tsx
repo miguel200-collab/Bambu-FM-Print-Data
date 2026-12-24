@@ -23,7 +23,7 @@ export function LegalPrivacyContent({ config }: { config: SiteLegalConfig }) {
         </li>
         <li>
           <strong>Uploads</strong> — your <span className="mono">.gcode.3mf</span> file and its
-          filename, plus your chosen target printer (or &quot;any free printer&quot;).
+          filename.
         </li>
         <li>
           <strong>Printer and print-job data</strong> — which printer ran the job, start and end

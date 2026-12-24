@@ -4,7 +4,6 @@ import { useState } from "react";
 import { upload } from "@vercel/blob/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { usePrinterStatus } from "@/components/PrinterStatusProvider";
 import {
   buildPathname,
   EXPORT_HINT,
@@ -27,11 +26,9 @@ interface Props {
 const DEFAULT_STUDENT_ID_LABEL = "NetID";
 
 export function UploadForm({ uploadLegal }: Props) {
-  const { printers } = usePrinterStatus();
   const studentIdLabel = uploadLegal?.studentIdLabel ?? DEFAULT_STUDENT_ID_LABEL;
   const [name, setName] = useState("");
   const [file, setFile] = useState<File | null>(null);
-  const [target, setTarget] = useState("any");
   const [status, setStatus] = useState<{ kind: "ok" | "err" | null; msg: string }>({
     kind: null,
     msg: "",
@@ -71,7 +68,7 @@ export function UploadForm({ uploadLegal }: Props) {
     setStatus({ kind: null, msg: "" });
     try {
       const trimmedName = name.trim();
-      const pathname = buildPathname(trimmedName, target, file.name);
+      const pathname = buildPathname(trimmedName, "any", file.name);
       const mintRes = await fetch("/api/upload/label-token", { method: "POST" });
       const mintBody = (await mintRes.json()) as { label_token?: string };
       if (!mintRes.ok || !mintBody.label_token) {
@@ -116,22 +113,6 @@ export function UploadForm({ uploadLegal }: Props) {
         ) : (
           <span className="hint">Your {studentIdLabel}.</span>
         )}
-      </div>
-
-      <div className="field">
-        <label htmlFor="target">Target printer</label>
-        <select id="target" value={target} onChange={(e) => setTarget(e.target.value)}>
-          <option value="any">Any free printer</option>
-          {printers.map((p) => {
-            const state = (p.state || (p.connected ? "IDLE" : "OFFLINE")).toUpperCase();
-            const label = p.connected ? `${p.name} — ${state}` : `${p.name} — OFFLINE`;
-            return (
-              <option key={p.id} value={p.id}>
-                {label}
-              </option>
-            );
-          })}
-        </select>
       </div>
 
       <div className="field full">
