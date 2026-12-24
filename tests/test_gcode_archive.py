@@ -487,7 +487,7 @@ def test_mqtt_job_start_fills_job_id(harness):
     _feed(monitor, gcode_state="RUNNING", subtask_name="ab123_bracket")
     job_id = monitor._current_job_id
     assert job_id
-    linked = db.gcode_archive_for_job(job_id)
+    linked = db.gcode_archive_for_job(job_id, link=False)
     assert linked is not None
     assert linked["job_id"] == job_id
     assert linked["upload_id"] == upload["upload_id"]
@@ -500,12 +500,13 @@ def test_mqtt_job_end_fills_job_id(harness):
     _feed(monitor, gcode_state="RUNNING", subtask_name="ab123_bracket")
     job_id = monitor._current_job_id
     assert job_id
-    assert db.gcode_archive_for_job(job_id) is None
+    assert db.gcode_archive_for_job(job_id, link=False) is None
     harness.payload["bytes"] = good_3mf_bytes(harness.tmp_path, names=["Bracket"])
     harness.watcher._process_blob(blob())
     upload = _upload_row()
+    assert db.gcode_archive_for_job(job_id, link=False) is None
     _feed(monitor, gcode_state="FINISH")
-    linked = db.gcode_archive_for_job(job_id)
+    linked = db.gcode_archive_for_job(job_id, link=False)
     assert linked is not None
     assert linked["job_id"] == job_id
     assert linked["upload_id"] == upload["upload_id"]
@@ -527,6 +528,75 @@ def test_mqtt_ambiguous_match_stays_unlinked(tmp_db):
     job_id = monitor._current_job_id
     assert job_id
     assert db.find_upload_for_job("shared", db.get_job(job_id)["start_time"]).confidence == "ambiguous"
-    assert db.gcode_archive_for_job(job_id) is None
+    assert db.gcode_archive_for_job(job_id, link=False) is None
     _feed(monitor, gcode_state="FINISH")
-    assert db.gcode_archive_for_job(job_id) is None
+    assert db.gcode_archive_for_job(job_id, link=False) is None
+
+
+def test_link_fills_the_unmatched_archive_row(harness):
+    harness.payload["bytes"] = good_3mf_bytes(harness.tmp_path, names=["Bracket"])
+    harness.watcher._process_blob(blob())
+    upload = _upload_row()
+    unmatched = db.gcode_archive_for_upload(upload["upload_id"])
+    assert unmatched is not None
+    assert unmatched["job_id"] is None
+    archive_id = unmatched["archive_id"]
+    start = datetime.now(timezone.utc) + timedelta(minutes=5)
+    _start_job("job-fill", "ab123_bracket", start)
+    linked = db.gcode_archive_for_job("job-fill", link=False)
+    assert linked is not None
+    assert linked["archive_id"] == archive_id
+    assert linked["job_id"] == "job-fill"
+    conn = sqlite3.connect(db.DB_PATH)
+    try:
+        n_rows = conn.execute(
+            "SELECT COUNT(*) FROM gcode_archives WHERE upload_id = ?",
+            (upload["upload_id"],),
+        ).fetchone()[0]
+        n_unmatched = conn.execute(
+            "SELECT COUNT(*) FROM gcode_archives WHERE upload_id = ? AND job_id IS NULL",
+            (upload["upload_id"],),
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert n_rows == 1
+    assert n_unmatched == 0
+
+
+def test_research_copy_publishes_with_tmp_and_os_replace(tmp_path, monkeypatch):
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    source = inbox / "src.gcode.3mf"
+    payload = b"payload-bytes"
+    source.write_bytes(payload)
+    sha = hashlib.sha256(payload).hexdigest()
+    dest = ga.research_abspath(inbox, sha)
+    copies: list[Path] = []
+    replaces: list[tuple[Path, Path]] = []
+    real_copy2 = ga.shutil.copy2
+    real_replace = ga.os.replace
+
+    def copy2(src, dst, *args, **kwargs):
+        copies.append(Path(dst))
+        assert Path(dst) != dest
+        assert Path(dst).name.endswith(".tmp")
+        assert not dest.exists()
+        return real_copy2(src, dst, *args, **kwargs)
+
+    def replace(src, dst):
+        replaces.append((Path(src), Path(dst)))
+        assert Path(src).name.endswith(".tmp")
+        assert Path(dst) == dest
+        assert Path(src).is_file()
+        assert Path(src).read_bytes() == payload
+        assert not dest.exists()
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(ga.shutil, "copy2", copy2)
+    monkeypatch.setattr(ga.os, "replace", replace)
+    rel = ga.store_research_copy(inbox, source, sha)
+    assert rel == ga.research_relpath(sha)
+    assert copies == [dest.with_name(dest.name + ".tmp")]
+    assert replaces == [(dest.with_name(dest.name + ".tmp"), dest)]
+    assert dest.read_bytes() == payload
+    assert not dest.with_name(dest.name + ".tmp").exists()
