@@ -1,5 +1,6 @@
 "use client";
 
+import { useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -30,6 +31,23 @@ export function CancelReasonPicker({
   const headingId = `${groupId}-heading`;
   const noteId = `${groupId}-note`;
   const noteReady = note.trim().length > 0 && note.trim().length <= CANCEL_REASON_NOTE_MAX;
+  const buttons = useRef<Array<HTMLButtonElement | null>>([]);
+  const selectedIndex = CANCEL_REASONS.findIndex((reason) => reason.code === selected);
+  const tabStop = selectedIndex >= 0 ? selectedIndex : 0;
+
+  function move(from: number, key: string) {
+    const last = CANCEL_REASONS.length - 1;
+    let next = from;
+    if (key === "ArrowRight" || key === "ArrowDown") next = from === last ? 0 : from + 1;
+    else if (key === "ArrowLeft" || key === "ArrowUp") next = from === 0 ? last : from - 1;
+    else if (key === "Home") next = 0;
+    else if (key === "End") next = last;
+    else return false;
+    const reason = CANCEL_REASONS[next];
+    buttons.current[next]?.focus();
+    onPick(reason.code);
+    return true;
+  }
 
   return (
     <div className="cancel-reason" role="radiogroup" aria-labelledby={headingId}>
@@ -37,15 +55,22 @@ export function CancelReasonPicker({
         Why did it fail?
       </div>
       <div className="cancel-reason-choices">
-        {CANCEL_REASONS.map((reason) => (
+        {CANCEL_REASONS.map((reason, index) => (
           <Button
             key={reason.code}
+            ref={(node) => {
+              buttons.current[index] = node;
+            }}
             variant={selected === reason.code ? "default" : "ghost"}
             size="sm"
             disabled={disabled}
             role="radio"
             aria-checked={selected === reason.code}
+            tabIndex={index === tabStop ? 0 : -1}
             onClick={() => onPick(reason.code)}
+            onKeyDown={(event) => {
+              if (move(index, event.key)) event.preventDefault();
+            }}
           >
             {reason.label}
           </Button>

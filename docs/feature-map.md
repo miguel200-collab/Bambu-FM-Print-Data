@@ -22,6 +22,10 @@ The upload form asks for a NetID, an optional target printer ("any free printer"
 
 Signed email links (`/label?t=…`) and the notify route are built and stay off. They answer as disabled until email labeling is explicitly turned on.
 
+### Second label (audit)
+
+`/audit` is a staff page for a second, independent label. It is not in the public nav. The second labeler enters `AUDIT_LABEL_SECRET`. The queue shows file name, printer, times, and photos if any exist. It does not show the student label or the printer verdict.
+
 ## Station (lab laptop)
 
 ### Print logging

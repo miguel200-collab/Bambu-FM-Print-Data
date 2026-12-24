@@ -1,5 +1,21 @@
 # Handoff
 
+Blind double-label audit for spring failure research. About 20% of finished jobs are picked for a second, independent label. Branch from `main` at `9277b29`. Do not merge from this note, and do not deploy or publish. Vercel is deployed manually on Jan 3.
+
+## Blind audit
+
+When a job reaches a final state, the station rolls once with `labels.audit_rate` (default 0.2) and stores `audit_selected` and `audit_selected_at`. A restart does not re-roll. Startup also rolls finished jobs that were never considered.
+
+`/audit` lists selected jobs that have no second label yet. The page asks for `AUDIT_LABEL_SECRET`, which Miguel enters himself in Vercel. It is not linked from the public nav and does not accept a bare NetID. The station queue response omits the student label, cancel reason, and machine verdict. See `docs/decisions/blind-double-label-audit.md`.
+
+The second label is stored in `audit_labels` (`audit_label`, `audit_cancel_reason`, `audit_cancel_reason_text`, `audit_labeled_at`, `audit_labeler_id`). It uses the same eight-reason picker. It never overwrites the student label.
+
+Migration: `init_db` adds `audit_selected` and `audit_selected_at` on `print_jobs` and creates `audit_labels`. Additive and rerunnable. Do not delete `print_dataset.db`.
+
+Restart MakerLabStation after pull so `init_db` runs. Redeploy Vercel after the station is up. Station-first is safe because the current site does not call the audit routes. Optional config: `labels.audit_rate`. New Vercel env: `AUDIT_LABEL_SECRET`, optional `AUDIT_LABELER_ID`.
+
+## Earlier handoff notes
+
 Cancel-reason picker for spring failure research. A failed label now stores a stable machine code, and `other` also stores a short stripped note. Branch from `main` at `f55638a`. Do not merge from this note, and do not deploy or publish. Vercel is deployed manually on Jan 3.
 
 ## Cancel reason

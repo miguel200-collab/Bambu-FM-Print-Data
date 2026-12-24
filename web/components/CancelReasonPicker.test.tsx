@@ -116,6 +116,29 @@ describe("CancelReasonPicker", () => {
     expect(onSaveOther).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps one tab stop and moves with arrow keys", () => {
+    const onPick = vi.fn();
+    render(
+      createElement(CancelReasonPicker, {
+        groupId: "cancel-reason-job-a",
+        selected: "warping",
+        note: "",
+        disabled: false,
+        onPick,
+        onNoteChange: () => undefined,
+        onSaveOther: () => undefined,
+      }),
+    );
+    const radios = screen.getAllByRole("radio");
+    expect(radios.filter((radio) => radio.getAttribute("tabindex") === "0")).toHaveLength(1);
+    expect(screen.getByRole("radio", { name: "warping" }).getAttribute("tabindex")).toBe("0");
+
+    fireEvent.keyDown(screen.getByRole("radio", { name: "warping" }), { key: "ArrowRight" });
+    expect(onPick).toHaveBeenCalledWith("adhesion");
+    fireEvent.keyDown(screen.getByRole("radio", { name: "warping" }), { key: "ArrowLeft" });
+    expect(onPick).toHaveBeenCalledWith("spaghetti_detached");
+  });
+
   it("marks the saved reason when the job is labeled again", () => {
     const html = renderToStaticMarkup(
       createElement(CancelReasonPicker, {
