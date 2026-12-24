@@ -316,6 +316,10 @@ class PrinterMonitor:
             bed_temper=self._bed_temper,
             filament_type=self._filament_type,
         )
+        try:
+            db.link_job_gcode_archive(self._current_job_id)
+        except Exception as exc:  # noqa: BLE001 — archive link must not drop the job row
+            log.warning("[%s] G-code archive link failed at job start: %s", self._name, exc)
 
     def _on_print_end(self, final_state: str) -> None:
         now = datetime.now(timezone.utc).isoformat()
@@ -333,6 +337,10 @@ class PrinterMonitor:
             filament_type=self._filament_type,
             print_error=self._print_error,
         )
+        try:
+            db.link_job_gcode_archive(job_id)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("[%s] G-code archive link failed at job end: %s", self._name, exc)
 
         self._event_queue.put(PrintEndEvent(
             job_id=job_id,
