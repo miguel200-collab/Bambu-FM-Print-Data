@@ -160,6 +160,21 @@ def test_note_of_exactly_200_characters_is_accepted(tmp_db):
     assert row["cancel_reason_text"] == note
 
 
+def test_note_with_null_reason_is_not_stored(tmp_db):
+    token = seed_owned_job(tmp_db)
+    client = make_client()
+    response = label(
+        client, token,
+        cancel_reason=None,
+        cancel_reason_text="should not be stored",
+    )
+    assert response.status_code == 200
+    row = db.get_job("job-1")
+    assert row["user_label"] == 1
+    assert row["cancel_reason"] is None
+    assert row["cancel_reason_text"] is None
+
+
 def test_note_with_non_other_reason_is_stored_as_null(tmp_db):
     token = seed_owned_job(tmp_db)
     client = make_client()
@@ -226,7 +241,7 @@ def test_ambiguous_match_is_409_and_writes_no_reason(tmp_db):
         "source": "web",
         "netid": "cd456",
         "label_token": token,
-        "cancel_reason": "clog_under_extrusion",
+        "cancel_reason": "nope",
     })
     assert response.status_code == 409
     row = db.get_job("job-amb")

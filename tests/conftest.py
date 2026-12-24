@@ -7,6 +7,7 @@ is redirected to a temp file, so tests can never touch the real print_dataset.db
 from __future__ import annotations
 
 import gc
+import random
 import sqlite3
 
 import pytest
@@ -28,6 +29,8 @@ def isolate_dataset(tmp_path, monkeypatch):
     path = tmp_path / "isolated.db"
     monkeypatch.setattr(db, "DB_PATH", path)
     monkeypatch.setattr(db, "_current_era", 1)
+    monkeypatch.setattr(db, "_audit_rate", db.DEFAULT_AUDIT_RATE)
+    monkeypatch.setattr(db, "_audit_rng", random.Random())
     return path
 
 
@@ -59,6 +62,8 @@ def tmp_db(tmp_path, monkeypatch, isolate_dataset):
     # Registering the attribute with monkeypatch means any db.set_current_era()
     # made inside a test is rolled back afterwards.
     monkeypatch.setattr(db, "_current_era", 1)
+    monkeypatch.setattr(db, "_audit_rate", db.DEFAULT_AUDIT_RATE)
+    monkeypatch.setattr(db, "_audit_rng", random.Random())
     db.init_db()
     return path
 

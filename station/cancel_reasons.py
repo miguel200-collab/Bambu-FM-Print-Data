@@ -71,3 +71,14 @@ def parse_cancel_reason(
     if len(note) > CANCEL_REASON_NOTE_MAX:
         raise CancelReasonError("cancel reason text is too long")
     return "other", note
+
+
+def parse_audit_cancel_reason(
+    outcome: str,
+    reason: object,
+    text: object,
+) -> tuple[Optional[str], Optional[str]]:
+    """Same eight-reason rules as a student label, but a failed audit label needs a code."""
+    if outcome == "failed" and reason is None:
+        raise CancelReasonError("invalid cancel reason")
+    return parse_cancel_reason(outcome, reason, text)

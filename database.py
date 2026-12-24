@@ -24,6 +24,7 @@ it defaults to 1 so nothing is ever counted as "clean" by accident.
 import hmac
 import json
 import logging
+import random
 import secrets
 import sqlite3
 import uuid
@@ -46,6 +47,10 @@ _current_era = 1
 
 # A finished print can be labeled for this long after it ended.
 LABEL_WINDOW_DAYS = 14
+
+DEFAULT_AUDIT_RATE = 0.2
+_audit_rate = DEFAULT_AUDIT_RATE
+_audit_rng: random.Random = random.Random()
 
 _CREATE_PRINT_JOBS = """
 CREATE TABLE IF NOT EXISTS print_jobs (
@@ -74,7 +79,20 @@ CREATE TABLE IF NOT EXISTS print_jobs (
     sliced_filament_type    TEXT,     -- slicer filament from the matched upload
     declared_printer_serial TEXT,     -- student target, or the printer the file was pushed to
     cancel_reason           TEXT,     -- machine code for a failed/canceled human label
-    cancel_reason_text      TEXT      -- stripped note, only when cancel_reason is other
+    cancel_reason_text      TEXT,     -- stripped note, only when cancel_reason is other
+    audit_selected          INTEGER,  -- NULL = not yet rolled, 0 = skipped, 1 = picked
+    audit_selected_at       TEXT      -- when the one-time audit pick ran
+);
+"""
+
+_CREATE_AUDIT_LABELS = """
+CREATE TABLE IF NOT EXISTS audit_labels (
+    job_id                   TEXT PRIMARY KEY,
+    audit_label              INTEGER NOT NULL,  -- 0 = succeeded, 1 = failed
+    audit_cancel_reason      TEXT,
+    audit_cancel_reason_text TEXT,
+    audit_labeled_at         TEXT NOT NULL,
+    audit_labeler_id         TEXT NOT NULL
 );
 """
 
@@ -159,6 +177,8 @@ _COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
         "declared_printer_serial": "TEXT",
         "cancel_reason": "TEXT",
         "cancel_reason_text": "TEXT",
+        "audit_selected": "INTEGER",
+        "audit_selected_at": "TEXT",
     },
     "uploads": {
         "era": "INTEGER",
@@ -212,6 +232,28 @@ def get_current_era() -> int:
     return _current_era
 
 
+def set_audit_rate(rate: float) -> None:
+    """Set the share of finished jobs picked for a second label (from config)."""
+    global _audit_rate
+    value = float(rate)
+    if value < 0.0:
+        value = 0.0
+    elif value > 1.0:
+        value = 1.0
+    _audit_rate = value
+    log.info("Audit selection rate: %s", _audit_rate)
+
+
+def get_audit_rate() -> float:
+    return _audit_rate
+
+
+def set_audit_rng(rng: random.Random) -> None:
+    """Replace the RNG used for audit selection. Tests inject a seeded Random."""
+    global _audit_rng
+    _audit_rng = rng
+
+
 @contextmanager
 def _connect() -> Iterator[sqlite3.Connection]:
     """Open a connection, commit on success, and always close (unlike sqlite3's CM)."""
@@ -240,6 +282,7 @@ def init_db() -> None:
         conn.execute(_CREATE_DESIGN_FAMILIES)
         conn.execute(_create_file_features_sql())
         conn.execute(_CREATE_GCODE_ARCHIVES)
+        conn.execute(_CREATE_AUDIT_LABELS)
         _migrate(conn)
     log.info("Database initialised at %s", DB_PATH)
 
@@ -493,6 +536,157 @@ def write_label(
     log.info("Label written: job=%s  label=%d  source=%s  updated=%d",
              job_id, user_label, source, updated)
     return updated > 0
+
+
+def maybe_select_for_audit(
+    job_id: str,
+    now: Optional[datetime] = None,
+) -> Optional[bool]:
+    """Pick a finished job for audit once. Later calls return the stored pick.
+
+    Returns True if the job is selected, False if it was rolled and skipped,
+    and None if the job is missing or has not finished.
+    """
+    now = now or datetime.now(timezone.utc)
+    stamp = now.isoformat()
+    with _connect() as conn:
+        job = conn.execute(
+            "SELECT job_id, subtask_name, final_state, audit_selected FROM print_jobs WHERE job_id = ?",
+            (job_id,),
+        ).fetchone()
+        if job is None or job["final_state"] is None:
+            return None
+        if job["audit_selected"] is not None:
+            return bool(job["audit_selected"])
+        if is_calibration_job(job["subtask_name"]):
+            conn.execute(
+                """UPDATE print_jobs
+                   SET audit_selected = 0, audit_selected_at = ?
+                   WHERE job_id = ? AND audit_selected IS NULL""",
+                (stamp, job_id),
+            )
+            return False
+        selected = 1 if _audit_rng.random() < _audit_rate else 0
+        updated = conn.execute(
+            """UPDATE print_jobs
+               SET audit_selected = ?, audit_selected_at = ?
+               WHERE job_id = ? AND audit_selected IS NULL""",
+            (selected, stamp, job_id),
+        ).rowcount
+        if updated:
+            log.info("Audit pick: job=%s selected=%d", job_id, selected)
+            return bool(selected)
+        stored = conn.execute(
+            "SELECT audit_selected FROM print_jobs WHERE job_id = ?", (job_id,)
+        ).fetchone()
+        if stored is None or stored["audit_selected"] is None:
+            return None
+        return bool(stored["audit_selected"])
+
+
+def select_pending_audits(now: Optional[datetime] = None) -> int:
+    """Roll every finished job that has never been considered. Idempotent."""
+    now = now or datetime.now(timezone.utc)
+    with _connect() as conn:
+        rows = conn.execute(
+            """SELECT job_id FROM print_jobs
+               WHERE final_state IS NOT NULL AND audit_selected IS NULL
+               ORDER BY end_time ASC, job_id ASC"""
+        ).fetchall()
+    picked = 0
+    for row in rows:
+        if maybe_select_for_audit(row["job_id"], now=now):
+            picked += 1
+    return picked
+
+
+def get_audit_label(job_id: str) -> Optional[sqlite3.Row]:
+    """Return the second label for a job, or None."""
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT * FROM audit_labels WHERE job_id = ?", (job_id,)
+        ).fetchone()
+
+
+def write_audit_label(
+    job_id: str,
+    audit_label: int,
+    labeled_at: str,
+    labeler_id: str,
+    cancel_reason: Optional[str] = None,
+    cancel_reason_text: Optional[str] = None,
+) -> bool:
+    """Store the second label. Never writes student label columns."""
+    if audit_label == 0:
+        cancel_reason = None
+        cancel_reason_text = None
+    sql = """
+        INSERT INTO audit_labels (
+            job_id, audit_label, audit_cancel_reason, audit_cancel_reason_text,
+            audit_labeled_at, audit_labeler_id
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(job_id) DO UPDATE SET
+            audit_label = excluded.audit_label,
+            audit_cancel_reason = excluded.audit_cancel_reason,
+            audit_cancel_reason_text = excluded.audit_cancel_reason_text,
+            audit_labeled_at = excluded.audit_labeled_at,
+            audit_labeler_id = excluded.audit_labeler_id
+    """
+    with _connect() as conn:
+        job = conn.execute(
+            "SELECT audit_selected FROM print_jobs WHERE job_id = ?", (job_id,)
+        ).fetchone()
+        if job is None or job["audit_selected"] != 1:
+            return False
+        conn.execute(
+            sql,
+            (job_id, audit_label, cancel_reason, cancel_reason_text, labeled_at, labeler_id),
+        )
+    log.info("Audit label written: job=%s label=%d", job_id, audit_label)
+    return True
+
+
+def list_audit_queue(
+    days: int = LABEL_WINDOW_DAYS, now: Optional[datetime] = None
+) -> list[dict[str, Any]]:
+    """Selected finished jobs that still have no second label, newest first."""
+    now = now or datetime.now(timezone.utc)
+    cutoff = now.timestamp() - days * 86400
+    with _connect() as conn:
+        uploads = _done_uploads(conn)
+        jobs = conn.execute(
+            """SELECT print_jobs.* FROM print_jobs
+               LEFT JOIN audit_labels ON audit_labels.job_id = print_jobs.job_id
+               WHERE print_jobs.audit_selected = 1
+                 AND print_jobs.final_state IS NOT NULL
+                 AND audit_labels.job_id IS NULL
+               ORDER BY print_jobs.end_time DESC"""
+        ).fetchall()
+
+    out: list[dict[str, Any]] = []
+    for job in jobs:
+        ended = parse_ts(job["end_time"])
+        if ended is None or ended.timestamp() < cutoff:
+            continue
+        if is_calibration_job(job["subtask_name"]):
+            continue
+        match = pick_upload(
+            job["subtask_name"],
+            parse_ts(job["start_time"]),
+            cast(Iterable[Mapping[str, Any]], uploads),
+        )
+        filename = None
+        if match.upload is not None:
+            filename = match.upload["renamed_filename"]
+        out.append({
+            "job_id": job["job_id"],
+            "filename": filename or job["subtask_name"],
+            "subtask_name": job["subtask_name"],
+            "printer_serial": job["printer_serial"],
+            "start_time": job["start_time"],
+            "end_time": job["end_time"],
+        })
+    return out
 
 
 # ---------------------------------------------------------------------------

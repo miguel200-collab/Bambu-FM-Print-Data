@@ -10,6 +10,8 @@ GET  /api/printer/<serial>/camera -> proxied JPEG from the printer (image/jpeg)
 POST /api/blob-webhook            -> (x-station-key) enqueue an uploaded blob
 GET  /api/my-prints?netid=        -> (x-station-key) a student's recent ended prints
 POST /api/label-webhook           -> (x-station-key) record a human label for a print
+GET  /api/audit-queue             -> (x-station-key) blind queue of jobs waiting for a second label
+POST /api/audit-label-webhook     -> (x-station-key) record the second, independent label
 
 The server holds a reference to the live list of PrinterMonitor instances owned
 by main.py, so /api/printers always reflects current MQTT telemetry. Camera
@@ -50,7 +52,7 @@ from station.archive_download import (
 )
 from station.blob_urls import validate_blob_https_url
 from station.camera import fetch_snapshot
-from station.cancel_reasons import CancelReasonError, parse_cancel_reason
+from station.cancel_reasons import CancelReasonError, parse_audit_cancel_reason, parse_cancel_reason
 from station.label_tokens import is_upload_label_token
 from station.matching import AMBIGUOUS, normalize_netid, parse_ts, public_job_display_name
 from station.public_api import public_printer_snapshot
@@ -117,6 +119,15 @@ class UploaderPrintsPayload(BaseModel):
 class DownloadTokenPayload(BaseModel):
     netid: str
     job_id: str
+
+
+class AuditLabelPayload(BaseModel):
+    """Body POSTed by the Vercel site when a second labeler labels a selected print."""
+    job_id: str
+    outcome: Literal["succeeded", "failed"]
+    labeler_id: str
+    cancel_reason: Optional[str] = None
+    cancel_reason_text: Optional[str] = None
 
 
 def _key_ok(provided: str, secret: str) -> bool:
@@ -383,6 +394,75 @@ def create_app(
             "source": payload.source,
             "cancel_reason": cancel_reason,
             "cancel_reason_text": cancel_reason_text,
+        }
+
+    def _blind_audit_rows(jobs: list[dict]) -> list[dict]:
+        names = {m.serial: m.name for m in get_monitors()}
+        rows = []
+        for job in jobs:
+            rows.append({
+                "job_id": job["job_id"],
+                "filename": public_job_display_name(job.get("filename") or job.get("subtask_name")),
+                "printer_name": names.get(job["printer_serial"], job["printer_serial"]),
+                "start_time": job["start_time"],
+                "end_time": job["end_time"],
+                "photos": [],
+            })
+        return rows
+
+    @app.get("/api/audit-queue")
+    def audit_queue(request: Request) -> dict:
+        """Selected jobs that still need a second label. Blind: no student or machine verdict."""
+        require_key(request)
+        jobs = db.list_audit_queue(days=db.LABEL_WINDOW_DAYS, now=now())
+        return {"window_days": db.LABEL_WINDOW_DAYS, "jobs": _blind_audit_rows(jobs)}
+
+    @app.post("/api/audit-label-webhook")
+    def audit_label_webhook(payload: AuditLabelPayload, request: Request) -> dict:
+        """Record the second, independent label. Never writes the student label."""
+        require_key(request)
+        job = db.get_job(payload.job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="unknown print")
+        if job["final_state"] is None:
+            raise HTTPException(status_code=409, detail="that print has not finished yet")
+        if job["audit_selected"] != 1:
+            raise HTTPException(status_code=409, detail="that print is not in the audit queue")
+
+        ended = parse_ts(job["end_time"])
+        if ended is None or now() - ended > timedelta(days=db.LABEL_WINDOW_DAYS):
+            raise HTTPException(
+                status_code=410,
+                detail=f"labeling closes {db.LABEL_WINDOW_DAYS} days after a print ends",
+            )
+
+        labeler_id = (payload.labeler_id or "").strip()
+        if not labeler_id or len(labeler_id) > 64:
+            raise HTTPException(status_code=400, detail="labeler id is required")
+
+        try:
+            cancel_reason, cancel_reason_text = parse_audit_cancel_reason(
+                payload.outcome, payload.cancel_reason, payload.cancel_reason_text,
+            )
+        except CancelReasonError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        label = 1 if payload.outcome == "failed" else 0
+        if not db.write_audit_label(
+            payload.job_id,
+            label,
+            now().isoformat(),
+            labeler_id,
+            cancel_reason=cancel_reason,
+            cancel_reason_text=cancel_reason_text,
+        ):
+            raise HTTPException(status_code=409, detail="that print is not in the audit queue")
+        return {
+            "ok": True,
+            "job_id": payload.job_id,
+            "audit_label": label,
+            "audit_cancel_reason": cancel_reason,
+            "audit_cancel_reason_text": cancel_reason_text,
         }
 
     return app
