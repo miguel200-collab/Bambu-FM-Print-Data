@@ -82,8 +82,8 @@ section in `../README.md`).
 
 - The page calls `GET <STATION_API_URL>/api/printers` at render time.
 - Printer status is polled every 20 s by the grid (plus on tab focus).
-- Each card shows a static model illustration from `public/printers/`
-  (`x1c.svg`, `p1s.svg`, `a1.svg`, `generic.svg`), chosen by
+- Each card shows a static model photo from `public/printers/`
+  (`x1c.png`, `h2s.webp`, `x2d.webp`, `p1s.webp`, `a1.png`, `generic.png`), chosen by
   `lib/printerImages.ts` from the printer name/model. Live camera frames
   (`/api/printer/<serial>/camera`) are no longer requested — the printers'
   cameras return HTTP 502 and the 2 s refresh is unused.

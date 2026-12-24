@@ -1,5 +1,6 @@
 "use client";
 
+import { ProgressBar } from "@tremor/react";
 import { useEffect, useState } from "react";
 import {
   clampPercent,
@@ -49,8 +50,14 @@ export function PrintProgress({ state, mc_percent, mc_remaining_minutes }: Props
 
   return (
     <div className="print-progress" aria-label={`Print ${percent}% complete`}>
-      <div className="print-progress-track" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
-        <div className="print-progress-fill" style={{ width: `${percent}%` }} />
+      <div
+        className="print-progress-track"
+        role="progressbar"
+        aria-valuenow={percent}
+        aria-valuemin={0}
+        aria-valuemax={100}
+      >
+        <ProgressBar value={percent} color="emerald" className="print-progress-tremor" />
       </div>
       <div className="print-progress-meta mono">
         <span>{percent}%</span>

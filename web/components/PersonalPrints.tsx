@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
 import {
   outcomeFromLabel,
   STATION_OFFLINE_MESSAGE,
@@ -119,7 +120,12 @@ export function PersonalPrints({ token }: { token: string }) {
   }
 
   if (loading) {
-    return <div className="center-note">Loading your prints…</div>;
+    return (
+      <div className="center-note" aria-busy="true">
+        <span className="loading-bar" aria-hidden="true" />
+        Loading your prints…
+      </div>
+    );
   }
   if (error) {
     return <div className="form-msg err">{error}</div>;
@@ -152,31 +158,30 @@ export function PersonalPrints({ token }: { token: string }) {
                   )}
                 </div>
                 <div className="print-actions">
-                  <button
-                    type="button"
-                    className="btn ok"
+                  <Button
+                    variant="ok"
+                    size="sm"
                     disabled={saving === p.job_id}
                     onClick={() => label(p, "succeeded")}
                   >
                     Print succeeded
-                  </button>
-                  <button
-                    type="button"
-                    className="btn ghost"
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
                     disabled={saving === p.job_id}
                     onClick={() => label(p, "failed")}
                   >
                     Print failed
-                  </button>
+                  </Button>
                   {p.downloadable && (
-                    <button
-                      type="button"
-                      className="btn"
+                    <Button
+                      size="sm"
                       disabled={downloading === p.job_id}
                       onClick={() => download(p)}
                     >
                       Download file
-                    </button>
+                    </Button>
                   )}
                 </div>
                 {msg?.msg && <div className={`form-msg ${msg.kind} print-msg`}>{msg.msg}</div>}

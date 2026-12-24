@@ -23,14 +23,14 @@ export function SiteTopbar({
   return (
     <header className="topbar">
       <div className="topbar-inner">
-        <div className="brand">
+        <a className="brand" href="/">
           <span className="brand-mark" />
           {config.topbarBrandPrimary}
           {config.topbarBrandSuffix ? (
             <span className="brand-dim">{" // "}{config.topbarBrandSuffix}</span>
           ) : null}
-        </div>
-        <nav className="nav">
+        </a>
+        <nav className="nav" aria-label="Primary">
           <a href={printersHref} className={active === "printers" ? "active" : undefined}>
             Printers
           </a>
