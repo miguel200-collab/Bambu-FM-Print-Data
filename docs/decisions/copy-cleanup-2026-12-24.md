@@ -52,3 +52,9 @@
 ## Env overrides
 
 Defaults in `siteLegal.ts` only; `SITE_HOME_HERO_BLURB` and `SITE_ABOUT_BLURB` still override at deploy.
+
+## 2026-12-24 — Copy regression tests (PR #11 follow-up)
+
+**Decision:** Add vitest SSR + upload integration tests in `web/lib/copyCleanupRegression.{ssr,upload}.test.ts` and `web/components/PrinterGrid.copyRegression.test.tsx`.
+
+**Skipped:** Tightening `route.test.ts` to require full `netid@cornell.edu` in the neutral message — conflicts with review item #5 (domain-only wording in `buildRequestLinkNeutralMessage`).
