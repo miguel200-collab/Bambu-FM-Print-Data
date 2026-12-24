@@ -71,7 +71,7 @@ CREATE TABLE IF NOT EXISTS print_jobs (
     progress_pct_at_end     INTEGER,  -- last mc_percent when the job ended
     actual_printer_serial   TEXT,     -- MQTT monitor that saw the end report
     actual_filament_type    TEXT,     -- loaded tray / external spool at end
-    declared_filament_type  TEXT,     -- slicer filament from the matched upload
+    sliced_filament_type    TEXT,     -- slicer filament from the matched upload
     declared_printer_serial TEXT      -- student target, or the printer the file was pushed to
 );
 """
@@ -153,7 +153,7 @@ _COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
         "progress_pct_at_end": "INTEGER",
         "actual_printer_serial": "TEXT",
         "actual_filament_type": "TEXT",
-        "declared_filament_type": "TEXT",
+        "sliced_filament_type": "TEXT",
         "declared_printer_serial": "TEXT",
     },
     "uploads": {
@@ -354,7 +354,7 @@ def record_job_end_actuals(
 ) -> None:
     """Store printer-reported end facts. NULL is written when a field is missing.
 
-    Does not touch ``declared_filament_type``, ``declared_printer_serial``,
+    Does not touch ``sliced_filament_type``, ``declared_printer_serial``,
     ``filament_type``, or ``printer_serial``.
     """
     sql = """
@@ -376,10 +376,11 @@ def record_job_end_actuals(
 
 
 def fill_declared_job_fields(job_id: str) -> None:
-    """Copy student/slicer declared filament and printer onto the job if still empty.
+    """Copy the slicer filament and declared printer onto the job if still empty.
 
-    Declared filament comes from the matched upload's ``file_features``. Declared
-    printer is ``uploads.target_printer`` when that is a real serial, otherwise
+    ``sliced_filament_type`` is the slicer setting in the uploaded file, read
+    from the matched upload's ``file_features``. Declared printer is
+    ``uploads.target_printer`` when that is a real serial, otherwise
     ``uploads.printer_serial`` (the printer the file was pushed to). Ambiguous
     matches leave both columns unchanged. Never overwrites a value already stored.
     """
@@ -404,7 +405,7 @@ def fill_declared_job_fields(job_id: str) -> None:
             declared_printer = target
         elif upload["printer_serial"]:
             declared_printer = str(upload["printer_serial"])
-        declared_filament: Optional[str] = None
+        sliced_filament: Optional[str] = None
         sha = upload["file_sha256"]
         if sha:
             feat = conn.execute(
@@ -414,7 +415,7 @@ def fill_declared_job_fields(job_id: str) -> None:
             if feat is not None:
                 raw_type = feat["filament_type"]
                 if isinstance(raw_type, str) and raw_type.strip():
-                    declared_filament = raw_type.strip()
+                    sliced_filament = raw_type.strip()
                 elif feat["raw_json"]:
                     try:
                         payload = json.loads(feat["raw_json"])
@@ -425,19 +426,19 @@ def fill_declared_job_fields(job_id: str) -> None:
                         if isinstance(curated, dict):
                             cand = curated.get("filament_type")
                             if isinstance(cand, str) and cand.strip():
-                                declared_filament = cand.strip()
+                                sliced_filament = cand.strip()
         current = conn.execute(
-            """SELECT declared_filament_type, declared_printer_serial
+            """SELECT sliced_filament_type, declared_printer_serial
                FROM print_jobs WHERE job_id = ?""",
             (job_id,),
         ).fetchone()
         if current is None:
             return
-        new_filament = current["declared_filament_type"] or declared_filament
+        new_filament = current["sliced_filament_type"] or sliced_filament
         new_printer = current["declared_printer_serial"] or declared_printer
         conn.execute(
             """UPDATE print_jobs
-               SET declared_filament_type = ?, declared_printer_serial = ?
+               SET sliced_filament_type = ?, declared_printer_serial = ?
                WHERE job_id = ?""",
             (new_filament, new_printer, job_id),
         )

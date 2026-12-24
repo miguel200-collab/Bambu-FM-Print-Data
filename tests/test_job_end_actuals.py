@@ -1,4 +1,4 @@
-"""Job-end actuals: progress, printer serial, loaded filament, declared fields."""
+"""Job-end actuals: progress, printer serial, loaded filament, sliced filament."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from station.gcode_features import EXTRACTOR_VERSION
 
 T0 = datetime(2026, 10, 1, 9, 0, 0, tzinfo=timezone.utc)
 SHA_PETG = "ab" * 32
+SHA_PLA = "cd" * 32
 
 
 class Msg:
@@ -53,37 +54,40 @@ def _iso(dt: datetime) -> str:
     return dt.isoformat()
 
 
-def _seed_declared_upload(
+def _seed_sliced_upload(
     *,
+    upload_id: str = "u-decl",
+    student: str = "ab123",
     target_printer: str = "SER_TARGET",
     pushed_serial: str = "SER_PUSH",
-    declared_filament: str = "PETG",
+    sliced_filament: str = "PETG",
     filename: str = "ab123_bracket.gcode.3mf",
+    sha: str = SHA_PETG,
 ) -> None:
     received = datetime.now(timezone.utc) - timedelta(minutes=10)
     db.create_upload(
-        "u-decl",
-        "incoming/ab123__any__bracket.gcode.3mf",
-        "ab123",
-        "bracket.gcode.3mf",
+        upload_id,
+        f"incoming/{student}__any__{filename}",
+        student,
+        filename,
         filename,
         target_printer,
         _iso(received),
     )
-    db.mark_uploaded("u-decl", pushed_serial, _iso(received + timedelta(minutes=1)), status="done")
-    db.set_upload_archive("u-decl", f"ab123/{filename}", SHA_PETG, 12)
+    db.mark_uploaded(upload_id, pushed_serial, _iso(received + timedelta(minutes=1)), status="done")
+    db.set_upload_archive(upload_id, f"{student}/{filename}", sha, 12)
     conn = sqlite3.connect(db.DB_PATH)
     try:
         conn.execute(
-            """INSERT INTO file_features
+            """INSERT OR REPLACE INTO file_features
                (file_sha256, extractor_version, extracted_at, is_sliced, filament_type, raw_json)
                VALUES (?, ?, ?, 1, ?, ?)""",
             (
-                SHA_PETG,
+                sha,
                 EXTRACTOR_VERSION,
                 _iso(T0),
-                declared_filament,
-                json.dumps({"curated": {"filament_type": declared_filament}}),
+                sliced_filament,
+                json.dumps({"curated": {"filament_type": sliced_filament}}),
             ),
         )
         conn.commit()
@@ -131,11 +135,41 @@ def test_progress_pct_at_end_uses_last_running_report_when_end_omits_percent(mon
     assert jobs()[0]["progress_pct_at_end"] == 64
 
 
+def test_failed_end_percent_wins_over_earlier_running_percents(mon):
+    feed(mon, gcode_state="IDLE")
+    feed(mon, gcode_state="RUNNING", mc_percent=10)
+    feed(mon, gcode_state="RUNNING", mc_percent=55)
+    feed(mon, gcode_state="FAILED", mc_percent=57)
+    (job,) = jobs()
+    assert job["final_state"] == "FAILED"
+    assert job["progress_pct_at_end"] == 57
+
+
+def test_failed_without_end_percent_keeps_last_running_percent(mon):
+    feed(mon, gcode_state="IDLE")
+    feed(mon, gcode_state="RUNNING", mc_percent=10)
+    feed(mon, gcode_state="RUNNING", mc_percent=55)
+    feed(mon, gcode_state="FAILED")
+    (job,) = jobs()
+    assert job["final_state"] == "FAILED"
+    assert job["progress_pct_at_end"] == 55
+
+
+def test_idle_cancel_without_end_percent_keeps_last_running_percent(mon):
+    feed(mon, gcode_state="IDLE")
+    feed(mon, gcode_state="RUNNING", mc_percent=10)
+    feed(mon, gcode_state="RUNNING", mc_percent=55)
+    feed(mon, gcode_state="IDLE")
+    (job,) = jobs()
+    assert job["final_state"] == "CANCELED"
+    assert job["progress_pct_at_end"] == 55
+
+
 # --------------------------------------------------------------------------- (b)
 
 
 def test_actual_serial_comes_from_the_printer_that_ran_the_job(mon):
-    _seed_declared_upload(target_printer="SER_TARGET", pushed_serial="SER_PUSH")
+    _seed_sliced_upload(target_printer="SER_TARGET", pushed_serial="SER_PUSH")
     feed(mon, gcode_state="IDLE")
     feed(mon, gcode_state="RUNNING", subtask_name="ab123_bracket")
     feed(mon, gcode_state="FINISH")
@@ -152,8 +186,8 @@ def test_actual_serial_comes_from_the_printer_that_ran_the_job(mon):
 # --------------------------------------------------------------------------- (c)
 
 
-def test_actual_filament_from_ams_tray_now_leaves_declared_untouched(mon):
-    _seed_declared_upload(declared_filament="PETG")
+def test_actual_filament_from_ams_tray_now_leaves_sliced_filament_untouched(mon):
+    _seed_sliced_upload(sliced_filament="PETG")
     trays = [
         {"id": "0", "tray_type": "PLA"},
         {"id": "1", "tray_type": "ABS"},
@@ -168,7 +202,7 @@ def test_actual_filament_from_ams_tray_now_leaves_declared_untouched(mon):
     feed(mon, gcode_state="FINISH")
     (job,) = jobs()
     assert job["actual_filament_type"] == "ABS"
-    assert job["declared_filament_type"] == "PETG"
+    assert job["sliced_filament_type"] == "PETG"
     feats = db.get_file_features(SHA_PETG)
     assert feats is not None
     assert feats["curated"]["filament_type"] == "PETG"
@@ -183,7 +217,7 @@ def test_actual_filament_from_ams_tray_now_leaves_declared_untouched(mon):
 
 
 def test_actual_filament_from_external_spool_when_tray_now_is_254(mon):
-    _seed_declared_upload(declared_filament="PETG")
+    _seed_sliced_upload(sliced_filament="PETG")
     trays = [{"id": "0", "tray_type": "PLA"}]
     feed(mon, gcode_state="IDLE")
     feed(
@@ -195,7 +229,73 @@ def test_actual_filament_from_external_spool_when_tray_now_is_254(mon):
     feed(mon, gcode_state="FAILED")
     (job,) = jobs()
     assert job["actual_filament_type"] == "TPU"
-    assert job["declared_filament_type"] == "PETG"
+    assert job["sliced_filament_type"] == "PETG"
+
+
+def test_second_ams_tray_offset_uses_global_tray_now(mon):
+    feed(mon, gcode_state="IDLE")
+    feed(
+        mon,
+        gcode_state="RUNNING",
+        ams={
+            "tray_now": "4",
+            "ams": [
+                {"id": "0", "tray": [{"id": "0", "tray_type": "PLA"}]},
+                {"id": "1", "tray": [{"id": "0", "tray_type": "PETG"}]},
+            ],
+        },
+        vt_tray={"tray_type": "ABS"},
+    )
+    feed(mon, gcode_state="FINISH")
+    assert jobs()[0]["actual_filament_type"] == "PETG"
+
+
+def test_loaded_filament_resets_between_jobs(mon):
+    feed(mon, gcode_state="IDLE")
+    feed(
+        mon,
+        gcode_state="RUNNING",
+        subtask_name="first",
+        **_ams_payload(tray_now="1", trays=[{"id": "1", "tray_type": "ABS"}]),
+    )
+    feed(mon, gcode_state="FINISH")
+    feed(mon, gcode_state="RUNNING", subtask_name="second", mc_percent=9)
+    feed(mon, gcode_state="FINISH", mc_percent=9)
+    first, second = jobs()
+    assert first["actual_filament_type"] == "ABS"
+    assert second["actual_filament_type"] is None
+    assert second["progress_pct_at_end"] == 9
+
+
+def test_ambiguous_match_leaves_sliced_fields_empty_and_keeps_progress(mon):
+    _seed_sliced_upload(
+        upload_id="u-ab",
+        student="ab123",
+        filename="shared.gcode.3mf",
+        sliced_filament="PETG",
+        sha=SHA_PETG,
+        target_printer="SER_TARGET",
+    )
+    _seed_sliced_upload(
+        upload_id="u-cd",
+        student="cd456",
+        filename="shared.gcode.3mf",
+        sliced_filament="PLA",
+        sha=SHA_PLA,
+        target_printer="SER_OTHER",
+        pushed_serial="SER_OTHER",
+    )
+    feed(mon, gcode_state="IDLE")
+    feed(mon, gcode_state="RUNNING", subtask_name="shared", mc_percent=10)
+    feed(mon, gcode_state="RUNNING", mc_percent=55)
+    feed(mon, gcode_state="FAILED", mc_percent=57)
+    (job,) = jobs()
+    match = db.find_upload_for_job(job["subtask_name"], job["start_time"])
+    assert match.confidence == "ambiguous"
+    assert job["sliced_filament_type"] is None
+    assert job["declared_printer_serial"] is None
+    assert job["progress_pct_at_end"] == 57
+    assert job["actual_printer_serial"] == "SER_ACTUAL"
 
 
 def test_loaded_filament_picker_logs_tray_now_choice():
@@ -251,6 +351,46 @@ def test_non_string_gcode_state_does_not_crash_or_end_job(mon):
     assert job["end_time"] is None
     feed(mon, gcode_state="FINISH", mc_percent=20)
     assert jobs()[0]["progress_pct_at_end"] == 20
+
+
+def test_telemetry_exception_does_not_kill_the_listener(mon, monkeypatch):
+    feed(mon, gcode_state="IDLE")
+    original = mon._update_telemetry
+
+    def boom(_print_data):
+        raise RuntimeError("telemetry boom")
+
+    monkeypatch.setattr(mon, "_update_telemetry", boom)
+    feed(mon, gcode_state="RUNNING", subtask_name="ab123_bracket", mc_percent=10)
+    assert jobs() == []
+    monkeypatch.setattr(mon, "_update_telemetry", original)
+    feed(mon, gcode_state="RUNNING", subtask_name="ab123_bracket", mc_percent=22)
+    feed(mon, gcode_state="FINISH", mc_percent=22)
+    (job,) = jobs()
+    assert job["final_state"] == "FINISH"
+    assert job["progress_pct_at_end"] == 22
+
+
+def test_actuals_write_exception_does_not_kill_the_listener(mon, monkeypatch):
+    feed(mon, gcode_state="IDLE")
+    feed(mon, gcode_state="RUNNING", subtask_name="first", mc_percent=33)
+    original = db.record_job_end_actuals
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("actuals boom")
+
+    monkeypatch.setattr(db, "record_job_end_actuals", boom)
+    feed(mon, gcode_state="FINISH", mc_percent=33)
+    (job,) = jobs()
+    assert job["final_state"] == "FINISH"
+    assert job["end_time"]
+    monkeypatch.setattr(db, "record_job_end_actuals", original)
+    feed(mon, gcode_state="RUNNING", subtask_name="second", mc_percent=44)
+    feed(mon, gcode_state="FINISH", mc_percent=44)
+    first, second = jobs()
+    assert first["progress_pct_at_end"] is None
+    assert second["final_state"] == "FINISH"
+    assert second["progress_pct_at_end"] == 44
 
 
 # --------------------------------------------------------------------------- (e)
@@ -327,15 +467,16 @@ def test_migration_on_base_schema_is_rerunnable(tmp_path, monkeypatch):
         "progress_pct_at_end",
         "actual_printer_serial",
         "actual_filament_type",
-        "declared_filament_type",
+        "sliced_filament_type",
         "declared_printer_serial",
     } <= cols
+    assert "declared_filament_type" not in cols
     assert job["filament_type"] == "PLA"
     assert job["subtask_name"] == "ab123_bracket"
     assert job["progress_pct_at_end"] is None
     assert job["actual_printer_serial"] is None
     assert job["actual_filament_type"] is None
-    assert job["declared_filament_type"] is None
+    assert job["sliced_filament_type"] is None
     assert upload["target_printer"] == "SER_TARGET"
     assert n_jobs == 1
     assert archives is not None
@@ -346,3 +487,13 @@ def test_migration_on_base_schema_is_rerunnable(tmp_path, monkeypatch):
         assert conn.execute("SELECT filament_type FROM print_jobs WHERE job_id = 'job-old'").fetchone()[0] == "PLA"
     finally:
         conn.close()
+
+
+def test_fresh_db_creates_sliced_filament_type_not_declared_filament_type(tmp_db):
+    conn = sqlite3.connect(tmp_db)
+    try:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(print_jobs)")}
+    finally:
+        conn.close()
+    assert "sliced_filament_type" in cols
+    assert "declared_filament_type" not in cols
