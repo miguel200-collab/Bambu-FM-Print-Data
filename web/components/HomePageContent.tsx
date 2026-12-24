@@ -15,7 +15,7 @@ export function HomePageContent({ legal }: Props) {
       <div className="subhead">
         <ConnectionPill />
         <span className="sep">{"//"}</span>
-        <span>Bambu Farm Manager</span>
+        <span>Bambu Farm</span>
         <span className="sep">{"//"}</span>
         <span>Roosevelt Island, NYC</span>
       </div>
@@ -38,12 +38,8 @@ export function HomePageContent({ legal }: Props) {
           <span className="section-meta">.gcode.3mf only</span>
         </div>
         <p>
-          Export the sliced file from Bambu Studio as{" "}
-          <span className="mono">.gcode.3mf</span> (the bundled 3MF format),
-          not plain <span className="mono">.gcode</span> or a{" "}
-          <span className="mono">.3mf</span> model. The dedicated laptop will
-          download it and archive it to the lab inbox — open Bambu Farm
-          Manager on the laptop and upload it to a printer from there.
+          Upload your sliced <span className="mono">.gcode.3mf</span>, then head
+          to the lab and start it from the station laptop in Bambu Farm Manager.
         </p>
         <UploadForm
           uploadLegal={{

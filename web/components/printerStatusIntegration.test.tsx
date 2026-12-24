@@ -56,7 +56,7 @@ describe("shared printer status", () => {
   it("server and client first renders show loading, not Station offline", () => {
     const html = renderToStaticMarkup(createElement(HomeShell));
     expect(html).toContain("Loading printer status");
-    expect(html).toContain("Loading live printer status");
+    expect(html).toContain("Loading printer status");
     expect(html).not.toContain("Station offline");
   });
 

@@ -47,10 +47,12 @@ export function UploadForm({ uploadLegal }: Props) {
       setStatus({ kind: "err", msg: "Please choose a .gcode.3mf file." });
       return;
     }
+    const badFileMsg = (name: string) =>
+      `"${name}" isn't a sliced .gcode.3mf. ${EXPORT_HINT}`;
     if (!isAllowedFilename(file.name)) {
       setStatus({
         kind: "err",
-        msg: `"${file.name}" is not a .gcode.3mf. A plain .3mf model or .gcode file will not print. ${EXPORT_HINT}`,
+        msg: badFileMsg(file.name),
       });
       return;
     }
@@ -58,7 +60,7 @@ export function UploadForm({ uploadLegal }: Props) {
     if (!hasZipSignature(head)) {
       setStatus({
         kind: "err",
-        msg: `"${file.name}" does not look like a sliced Bambu Studio export (it is not a 3MF package). ${EXPORT_HINT}`,
+        msg: badFileMsg(file.name),
       });
       return;
     }
@@ -83,7 +85,7 @@ export function UploadForm({ uploadLegal }: Props) {
       });
       setStatus({
         kind: "ok",
-        msg: `Archived "${file.name}" to the lab inbox. Open Bambu Farm Manager on the laptop and upload it to a printer from there.`,
+        msg: `Sent "${file.name}" to the lab. Head to the lab and start it from the station laptop in Bambu Farm Manager.`,
       });
       setFile(null);
       setProgress(null);
@@ -107,10 +109,11 @@ export function UploadForm({ uploadLegal }: Props) {
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
-        <span className="hint">
-          {uploadLegal?.studentIdFieldHint ??
-            `Your ${studentIdLabel} — used as your inbox folder name.`}
-        </span>
+        {uploadLegal?.studentIdFieldHint ? (
+          <span className="hint">{uploadLegal.studentIdFieldHint}</span>
+        ) : (
+          <span className="hint">Your {studentIdLabel}.</span>
+        )}
       </div>
 
       <div className="field">
@@ -164,7 +167,7 @@ export function UploadForm({ uploadLegal }: Props) {
           {status.kind === "ok" && (
             <>
               {" "}
-              When your print finishes,{" "}
+              When it finishes,{" "}
               <a href="/label" style={{ textDecoration: "underline" }}>
                 tell us how it turned out
               </a>

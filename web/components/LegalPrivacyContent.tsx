@@ -63,8 +63,7 @@ export function LegalPrivacyContent({ config }: { config: SiteLegalConfig }) {
         </span>{" "}
         through {config.optionalEmailProviderName}. The link page lists only that{" "}
         {config.studentIdLabel}&apos;s prints, lets you label outcomes, and download your archived
-        files via short-lived URLs that go <strong>directly to the lab station</strong> (the Vercel
-        site mints the token; it does not stream file bytes). Requesting a link is rate-limited per{" "}
+        files. Requesting a link is rate-limited per{" "}
         {config.studentIdLabel} and per network address. While this feature is on, listing prints by
         typing a {config.studentIdLabel} on the public label page is disabled in favor of the signed
         link. The feature is <strong>off unless the lab enables it</strong>.
@@ -81,8 +80,8 @@ export function LegalPrivacyContent({ config }: { config: SiteLegalConfig }) {
         When you upload, the file goes briefly to private {config.blobHostingProviderName} Blob storage.
         The {config.labShortName} station laptop downloads it, saves a copy under your{" "}
         {config.studentIdLabel} folder on that laptop, and removes the blob from{" "}
-        {config.blobHostingProviderName} after the station saves it (deletes are retried if a delete
-        fails). Ongoing records (uploads, print jobs, and labels) live in a SQLite database on the
+        {config.blobHostingProviderName} after the station saves it. Ongoing records (uploads, print
+        jobs, and labels) live in a SQLite database on the
         same dedicated station laptop — not on the public website.
       </p>
       <p>
@@ -105,9 +104,8 @@ export function LegalPrivacyContent({ config }: { config: SiteLegalConfig }) {
       <h2>Deletion</h2>
       <PrivacyDeletionContact config={config} />
       <p>
-        Scheduled backups additively mirror the upload archive into the backup destination — they do
-        not delete files from the backup when a file is removed on the laptop. An older backup copy
-        can remain until someone removes it from the backup manually.
+        Backups copy new files into the backup and don&apos;t remove deleted ones, so an older copy
+        can remain until staff remove it manually.
       </p>
 
       {config.institutionPrivacyUrl ? (

@@ -30,26 +30,28 @@ export function PrinterCard({ printer, imageSrc }: Props) {
         mc_remaining_minutes={printer.mc_remaining_minutes}
       />
 
-      <div className="metrics">
-        <div className="metric">
-          <span className="metric-label">Nozzle</span>
-          <span className="metric-value mono">{fmtTemp(printer.nozzle_temper)}</span>
+      {printer.connected ? (
+        <div className="metrics">
+          <div className="metric">
+            <span className="metric-label">Nozzle</span>
+            <span className="metric-value mono">{fmtTemp(printer.nozzle_temper)}</span>
+          </div>
+          <div className="metric">
+            <span className="metric-label">Bed</span>
+            <span className="metric-value mono">{fmtTemp(printer.bed_temper)}</span>
+          </div>
+          <div className="metric">
+            <span className="metric-label">Filament</span>
+            <span className="metric-value">{printer.filament_type ?? "—"}</span>
+          </div>
+          <div className="metric">
+            <span className="metric-label">File</span>
+            <span className="metric-value mono" title={printer.subtask_name ?? ""}>
+              {printer.subtask_name ?? "—"}
+            </span>
+          </div>
         </div>
-        <div className="metric">
-          <span className="metric-label">Bed</span>
-          <span className="metric-value mono">{fmtTemp(printer.bed_temper)}</span>
-        </div>
-        <div className="metric">
-          <span className="metric-label">Filament</span>
-          <span className="metric-value">{printer.filament_type ?? "—"}</span>
-        </div>
-        <div className="metric">
-          <span className="metric-label">File</span>
-          <span className="metric-value mono" title={printer.subtask_name ?? ""}>
-            {printer.subtask_name ?? "—"}
-          </span>
-        </div>
-      </div>
+      ) : null}
     </div>
   );
 }

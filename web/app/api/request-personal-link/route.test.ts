@@ -42,7 +42,8 @@ describe("POST /api/request-personal-link", () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.message).toBe(buildRequestLinkNeutralMessage(DEFAULT_SITE_LEGAL));
-    expect(body.message).toContain("netid@cornell.edu");
+    expect(body.message).toContain("cornell.edu");
+    expect(body.message).toContain("Check spam too");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -54,7 +55,7 @@ describe("POST /api/request-personal-link", () => {
     const body = await res.json();
     const blob = JSON.stringify(body).toLowerCase();
     expect(blob).not.toContain("cornell");
-    expect(body.message).toContain("campus id@example.edu");
+    expect(body.message).toContain("example.edu");
   });
 
   it("400 error uses configured student ID label", async () => {

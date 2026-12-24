@@ -17,8 +17,7 @@ export function MyPrintsPageView({ config, problem }: Props) {
             <span className="plus">+</span>MY <span className="dim">{"// PRINTS"}</span>
           </h1>
           <p className="hero-sub">
-            Your private print history for the last two weeks. Label outcomes and download your
-            archived files while the lab station is online.
+            Your prints from the last 14 days.
           </p>
         </section>
         {problem ? <div className="form-msg err">{problem}</div> : null}

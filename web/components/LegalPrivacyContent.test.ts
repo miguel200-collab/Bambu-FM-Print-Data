@@ -26,7 +26,8 @@ describe("LegalPrivacyContent", () => {
     expect(html).toContain("Personal print history links (if enabled)");
     expect(html).toContain("off unless the lab enables it");
     expect(html).toContain("example.edu");
-    expect(html).toContain("directly to the lab station");
+    expect(html).toContain("download your archived");
+    expect(html).not.toContain("directly to the lab station");
     expect(html).toContain("rate-limited");
     expect(html).toContain(`${DEFAULT_PERSONAL_LINK_TTL_DAYS} days`);
     expect(html).toContain("personal print-history links");

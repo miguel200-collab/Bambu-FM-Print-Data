@@ -38,9 +38,7 @@ export default function LabelPage({
             <span className="plus">+</span>LABEL <span className="dim">{"// MY PRINT"}</span>
           </h1>
           <p className="hero-sub">
-            Once your print is done, tell us how it turned out. Your answer is
-            the ground truth for the lab&apos;s print-failure study — it takes
-            ten seconds.
+            Tell us how your finished print turned out. It takes ten seconds.
           </p>
         </section>
 

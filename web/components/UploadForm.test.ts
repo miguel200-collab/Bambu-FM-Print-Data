@@ -9,7 +9,7 @@ const UPLOAD_LEGAL = {
   showUploadResearchNotice: true,
   labShortName: "Fab Lab",
   studentIdLabel: "campus ID",
-  studentIdFieldHint: "Your campus ID — used as your inbox folder name.",
+  studentIdFieldHint: "Your campus ID.",
 };
 
 describe("UploadForm upload notice", () => {
@@ -27,7 +27,7 @@ describe("UploadForm upload notice", () => {
     expect(html).toContain('href="/privacy"');
     expect(html).toContain('id="name"');
     expect(html).toContain("campus ID");
-    expect(html).toContain("Your campus ID — used as your inbox folder name.");
+    expect(html).toContain("Your campus ID.");
     expect(html).not.toContain('type="checkbox"');
   });
 
