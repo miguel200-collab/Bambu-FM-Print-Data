@@ -72,7 +72,9 @@ CREATE TABLE IF NOT EXISTS print_jobs (
     actual_printer_serial   TEXT,     -- MQTT monitor that saw the end report
     actual_filament_type    TEXT,     -- loaded tray / external spool at end
     sliced_filament_type    TEXT,     -- slicer filament from the matched upload
-    declared_printer_serial TEXT      -- student target, or the printer the file was pushed to
+    declared_printer_serial TEXT,     -- student target, or the printer the file was pushed to
+    cancel_reason           TEXT,     -- machine code for a failed/canceled human label
+    cancel_reason_text      TEXT      -- stripped note, only when cancel_reason is other
 );
 """
 
@@ -155,6 +157,8 @@ _COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
         "actual_filament_type": "TEXT",
         "sliced_filament_type": "TEXT",
         "declared_printer_serial": "TEXT",
+        "cancel_reason": "TEXT",
+        "cancel_reason_text": "TEXT",
     },
     "uploads": {
         "era": "INTEGER",
@@ -450,7 +454,14 @@ def get_job(job_id: str) -> Optional[sqlite3.Row]:
         return conn.execute("SELECT * FROM print_jobs WHERE job_id = ?", (job_id,)).fetchone()
 
 
-def write_label(job_id: str, user_label: int, label_time: str, source: str) -> bool:
+def write_label(
+    job_id: str,
+    user_label: int,
+    label_time: str,
+    source: str,
+    cancel_reason: Optional[str] = None,
+    cancel_reason_text: Optional[str] = None,
+) -> bool:
     """
     Write the human label for a completed print job.
 
@@ -460,16 +471,25 @@ def write_label(job_id: str, user_label: int, label_time: str, source: str) -> b
     user_label  : 0 = print succeeded, 1 = print failed.
     label_time  : ISO-8601 timestamp when the label was given.
     source      : where the label came from: 'popup' | 'web' | 'email'.
+    cancel_reason : machine code when user_label is 1; cleared on success.
+    cancel_reason_text : stripped note when cancel_reason is other.
 
     Returns True if a job row was updated, False if the job_id doesn't exist.
     """
+    if user_label == 0:
+        cancel_reason = None
+        cancel_reason_text = None
     sql = """
         UPDATE print_jobs
-        SET user_label = ?, label_time = ?, label_source = ?
+        SET user_label = ?, label_time = ?, label_source = ?,
+            cancel_reason = ?, cancel_reason_text = ?
         WHERE job_id = ?
     """
     with _connect() as conn:
-        updated = conn.execute(sql, (user_label, label_time, source, job_id)).rowcount
+        updated = conn.execute(
+            sql,
+            (user_label, label_time, source, cancel_reason, cancel_reason_text, job_id),
+        ).rowcount
     log.info("Label written: job=%s  label=%d  source=%s  updated=%d",
              job_id, user_label, source, updated)
     return updated > 0
@@ -716,6 +736,8 @@ def list_jobs_for_netid(
             "final_state": job["final_state"],
             "user_label": job["user_label"],
             "label_source": job["label_source"],
+            "cancel_reason": job["cancel_reason"],
+            "cancel_reason_text": job["cancel_reason_text"],
             "match_confidence": match.confidence,
         })
     return out

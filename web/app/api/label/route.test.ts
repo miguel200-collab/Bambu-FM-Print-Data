@@ -70,6 +70,23 @@ describe("POST /api/label — proxy", () => {
     });
   });
 
+  it("forwards a machine cancel reason and stripped other-note to the station", async () => {
+    fetchMock.mockResolvedValue(Response.json({ ok: true, job_id: JOB, label: 1, source: "web" }));
+    const res = await post({
+      netid: "ab123",
+      job_id: JOB,
+      outcome: "failed",
+      label_token: LABEL_TOKEN,
+      cancel_reason: "other",
+      cancel_reason_text: "  bed clip  ",
+    });
+    expect(res.status).toBe(200);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+      cancel_reason: "other",
+      cancel_reason_text: "  bed clip  ",
+    });
+  });
+
   it("ignores a client-supplied source: a browser can never claim to be an email click", async () => {
     fetchMock.mockResolvedValue(Response.json({ ok: true }));
     await post({

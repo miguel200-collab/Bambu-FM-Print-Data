@@ -15,6 +15,37 @@ export function isOutcome(value: unknown): value is Outcome {
   return value === "succeeded" || value === "failed";
 }
 
+export const CANCEL_REASON_NOTE_MAX = 200;
+
+export const CANCEL_REASONS = [
+  { code: "spaghetti_detached", label: "spaghetti/detached" },
+  { code: "warping", label: "warping" },
+  { code: "adhesion", label: "adhesion" },
+  { code: "clog_under_extrusion", label: "clog/under-extrusion" },
+  { code: "layer_shift", label: "layer shift" },
+  { code: "wrong_settings_file", label: "wrong settings/file" },
+  { code: "user_changed_mind", label: "user changed mind" },
+  { code: "other", label: "other" },
+] as const;
+
+export type CancelReason = (typeof CANCEL_REASONS)[number]["code"];
+
+export function isCancelReason(value: unknown): value is CancelReason {
+  return typeof value === "string" && CANCEL_REASONS.some((reason) => reason.code === value);
+}
+
+export function cancelReasonLabel(code: string | null | undefined): string | null {
+  if (!code) return null;
+  return CANCEL_REASONS.find((reason) => reason.code === code)?.label ?? code;
+}
+
+export function parseCancelReasonNote(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const note = value.trim();
+  if (!note || note.length > CANCEL_REASON_NOTE_MAX) return null;
+  return note;
+}
+
 // Canonical student identifier. MUST mirror station/matching.py normalize_netid:
 // lower-case, anything outside [a-z0-9._-] collapsed to "_", trimmed, max 64.
 // Returns null when nothing usable is left.
@@ -46,6 +77,8 @@ export interface MyPrint {
   end_time: string | null;
   user_label: number | null; // 0 = succeeded, 1 = failed, null = not labeled yet
   label_source: string | null;
+  cancel_reason?: string | null;
+  cancel_reason_text?: string | null;
   match_confidence: string;
   downloadable?: boolean;
 }

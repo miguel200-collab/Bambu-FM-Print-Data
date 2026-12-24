@@ -138,7 +138,10 @@ def test_a_students_whole_journey(system):
 
     # --- 4. another student cannot label it; the owner can (token from upload row only) -----
     token = db.ensure_label_token(up["upload_id"])
-    body = {"job_id": job[0], "outcome": "failed", "source": "web", "label_token": token}
+    body = {
+        "job_id": job[0], "outcome": "failed", "source": "web", "label_token": token,
+        "cancel_reason": "spaghetti_detached",
+    }
     assert system.client.post(
         "/api/label-webhook",
         headers=KEY,

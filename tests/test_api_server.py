@@ -222,8 +222,12 @@ def label(c, **over):
         "source": "web",
         "netid": "ab123",
         "label_token": _label_token(c),
+        "cancel_reason": "spaghetti_detached",
     }
     body.update(over)
+    if body.get("outcome") == "succeeded":
+        body.pop("cancel_reason", None)
+        body.pop("cancel_reason_text", None)
     return c.post("/api/label-webhook", json=body, headers=KEY)
 
 
@@ -261,7 +265,10 @@ def test_label_success_records_label_source_and_time(seeded):
     c = make_client()
     r = label(c, outcome="failed")
     assert r.status_code == 200
-    assert r.json() == {"ok": True, "job_id": "job-1", "label": 1, "source": "web"}
+    assert r.json() == {
+        "ok": True, "job_id": "job-1", "label": 1, "source": "web",
+        "cancel_reason": "spaghetti_detached", "cancel_reason_text": None,
+    }
     row = db.get_job("job-1")
     assert (row["user_label"], row["label_source"], row["label_time"]) == (1, "web", iso(NOW))
 
