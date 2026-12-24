@@ -43,4 +43,17 @@ describe("UploadForm upload notice", () => {
     );
     expect(html).not.toContain("upload-notice");
   });
+
+  it("does not render a target printer select or label", () => {
+    const html = renderToStaticMarkup(
+      createElement(
+        PrinterStatusProvider,
+        null,
+        createElement(UploadForm, { uploadLegal: UPLOAD_LEGAL }),
+      ),
+    );
+    expect(html).not.toContain("Target printer");
+    expect(html).not.toContain('id="target"');
+    expect(html).not.toContain("Any free printer");
+  });
 });

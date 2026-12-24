@@ -90,7 +90,7 @@ describe("shared printer status", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it("fills the upload target dropdown from the shared printer list", async () => {
+  it("does not render a target printer field on the upload form", async () => {
     const fetchMock = vi.fn(async () =>
       Response.json(SAMPLE, { status: 200 }),
     );
@@ -98,8 +98,7 @@ describe("shared printer status", () => {
 
     render(createElement(HomeShell));
     await flushEffects();
-    const select = screen.getByLabelText("Target printer") as HTMLSelectElement;
-    expect(select.options.length).toBe(2);
-    expect(select.options[1]?.text).toBe("The Allee — IDLE");
+    expect(screen.queryByLabelText("Target printer")).toBeNull();
+    expect(screen.queryByRole("combobox")).toBeNull();
   });
 });
