@@ -10,11 +10,37 @@ M2 and M5 were already in the tree at `74a710a`. This branch adds tests that loc
 
 `POST /api/upload` parses JSON inside the try block and returns HTTP 400 for a malformed or empty body.
 
-`main.py` no longer writes `debug_pythonw.ndjson`. Shutdown sets `should_exit` on the uvicorn server.
+`main.py` no longer writes `debug_pythonw.ndjson`. Uncaught exceptions still go to `makerlab.log`. Shutdown sets `should_exit` on the uvicorn server.
 
 L6 already had a 4 second abort on `fetchPrinters` at `74a710a`. This branch leaves that timeout unchanged.
 
 Student upload copy and the upload form are unchanged.
+
+## Stack
+
+Next 14, React 18, and the existing CSS remain. Added:
+
+- Tailwind, used by shadcn/ui primitives and Tremor
+- shadcn/ui-style `Button` and `Input` that keep the existing `.btn` / `.field` classes
+- Motion (`framer-motion`) for scroll reveals
+- Tremor `ProgressBar` on active prints
+
+`PrinterCard` still uses `<img>`. Do not switch it to `next/image` just to clear the lint warning.
+
+## Printer photos
+
+Committed under `web/public/printers/`:
+
+| File | Model | Source |
+| --- | --- | --- |
+| `x1c.png` | Bambu Lab X1 Carbon | https://cdn1.bambulab.com/common/navbar-x1.png |
+| `h2s.webp` | Bambu Lab H2S | https://store.bblcdn.com/s7/default/0de3d0b45e7d43adbd9c39e8a7f098b1/H2S-compressed.jpg (product page https://us.store.bambulab.com/products/h2s) |
+| `x2d.webp` | Bambu Lab X2D | https://store.bblcdn.com/s7/default/4774cfe5573645078138625a36a57a95/X2D-compressed.jpg (product page https://us.store.bambulab.com/products/x2d) |
+| `p1s.webp` | Bambu Lab P1S | https://store.bblcdn.com/s7/default/10a2c2ce12c54bee8f7443af442685cc/P1S.jpg (product page https://us.store.bambulab.com/products/p1s) |
+| `a1.png` | Bambu Lab A1 | https://store.bblcdn.com/s7/default/eff829651265454ba8c27432c4967326/A1-1.png (product page https://us.store.bambulab.com/products/a1) |
+| `generic.png` | Fallback | Same cutout as `x1c.png` |
+
+The X1C CDN file was already a transparent product cutout. Backgrounds on the store photos were removed with rembg. Store badges on the H2S, X2D, and P1S shots were covered before cutout. No generated or AI-recreated images.
 
 ## Checks
 
@@ -39,6 +65,10 @@ npm run build
 
 `next lint` still warns about `<img>` on `PrinterCard`. That warning is expected.
 
+## Local preview
+
+Point `STATION_API_URL` at the station API. For screenshots in this branch, a local mock on `127.0.0.1:18080` served printer names only (no serials or IPs). `web/.env.local` is gitignored.
+
 ## Deploy
 
-Do not deploy this branch until the manual Jan 3 release. Restart the station process after pulling so `init_db` runs. No config key, port, or path changes. No Vercel env changes. After restart, confirm the station API answers and a same-name re-upload keeps both inbox files when the bytes differ.
+Do not deploy this branch until the manual Jan 3 release. Restart the station process after pulling so `init_db` runs. No config key, port, or path changes. No Vercel env changes. After station restart, a unique-match label saves, and an ambiguous match returns 409 with nothing written.

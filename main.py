@@ -24,8 +24,10 @@ import logging
 import logging.handlers
 import queue
 import signal
+import sys
 import threading
 import time
+import traceback
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -64,6 +66,30 @@ def _setup_logging() -> None:
         format=fmt,
         handlers=[file_handler, console_handler],
     )
+
+
+def _install_exception_logging() -> None:
+    """Write uncaught exceptions to makerlab.log. pythonw has no console."""
+
+    def _hook(exc_type, exc, tb) -> None:
+        text = "".join(traceback.format_exception(exc_type, exc, tb))
+        try:
+            logging.getLogger("main").error("UNCAUGHT EXCEPTION\n%s", text)
+        except Exception:
+            pass
+
+    sys.excepthook = _hook
+
+    if hasattr(threading, "excepthook"):
+        def _thread_hook(args) -> None:
+            text = "".join(traceback.format_exception(
+                args.exc_type, args.exc_value, args.exc_traceback))
+            try:
+                logging.getLogger("main").error("UNCAUGHT THREAD EXCEPTION\n%s", text)
+            except Exception:
+                pass
+
+        threading.excepthook = _thread_hook
 
 
 # ---------------------------------------------------------------------------
@@ -294,6 +320,15 @@ def _stop_service(svc: object) -> None:
         svc.should_exit = True
 
 
+def _shutdown_services(services: list) -> None:
+    log = logging.getLogger("main")
+    for svc in services:
+        try:
+            _stop_service(svc)
+        except Exception as exc:  # pragma: no cover
+            log.warning("Error stopping service: %s", exc)
+
+
 def _install_signal_handlers(stop_event: threading.Event) -> None:
     """
     Make Ctrl+C / termination request a clean stop, however the process started.
@@ -338,6 +373,7 @@ def main() -> None:
     args = parser.parse_args()
 
     _setup_logging()
+    _install_exception_logging()
     log = logging.getLogger("main")
     log.info("=== MakerLAB Data Engine starting ===")
 
@@ -402,11 +438,7 @@ def main() -> None:
         stop_event.set()
         for monitor in monitors:
             monitor.stop()
-        for svc in services:
-            try:
-                _stop_service(svc)
-            except Exception as exc:  # pragma: no cover
-                log.warning("Error stopping service: %s", exc)
+        _shutdown_services(services)
         log.info("=== MakerLAB Data Engine stopped ===")
 
 
