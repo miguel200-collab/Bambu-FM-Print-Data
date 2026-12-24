@@ -511,6 +511,38 @@ def test_reupload_of_the_same_name_keeps_both_archives_when_different(harness, m
     assert harness.deleted == [first_b, second_b]
 
 
+def test_same_name_different_bytes_keep_distinct_archive_paths_in_db(harness):
+    harness.payload = good_3mf_bytes(harness.tmp_path, names=["A"])
+    harness.watcher._process_blob(blob(url=blob_url("first")))
+    first_id = upload_row()["upload_id"]
+    first_bytes = harness.payload
+    harness.payload = good_3mf_bytes(harness.tmp_path, names=["A"], config_overrides={"wall_loops": "6"})
+    harness.watcher._process_blob(blob(url=blob_url("second")))
+    second_id = upload_row()["upload_id"]
+
+    first_rel = _upload_archive_path(first_id)
+    second_rel = _upload_archive_path(second_id)
+    assert first_rel != second_rel
+    assert (harness.inbox / first_rel).read_bytes() == first_bytes
+    assert (harness.inbox / second_rel).read_bytes() == harness.payload
+    archived = list((harness.inbox / "ab123").glob("*.gcode.3mf"))
+    assert len(archived) == 2
+
+
+def test_identical_same_name_reupload_does_not_duplicate_the_archive(harness):
+    harness.payload = good_3mf_bytes(harness.tmp_path, names=["A"])
+    harness.watcher._process_blob(blob(url=blob_url("first")))
+    first_id = upload_row()["upload_id"]
+    harness.watcher._process_blob(blob(url=blob_url("second")))
+    second_id = upload_row()["upload_id"]
+
+    archived = list((harness.inbox / "ab123").glob("*.gcode.3mf"))
+    assert len(archived) == 1
+    assert archived[0].read_bytes() == harness.payload
+    assert _upload_archive_path(first_id) == _upload_archive_path(second_id)
+    assert (harness.inbox / _upload_archive_path(second_id)).exists()
+
+
 def test_duplicate_notification_right_after_completion_is_ignored(harness):
     harness.payload = good_3mf_bytes(harness.tmp_path)
     harness.watcher._process_blob(blob())
@@ -921,6 +953,30 @@ def test_collision_archive_updates_renamed_filename(harness):
     assert "ab123_bracket.gcode.3mf" in rows
     suffixed = [k for k in rows if k.startswith("ab123_bracket_") and k.endswith(".gcode.3mf")]
     assert len(suffixed) == 1
+
+
+def test_migration_adds_archive_path_on_old_uploads_schema(tmp_path, monkeypatch):
+    path = tmp_path / "legacy-m2.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE uploads (upload_id TEXT PRIMARY KEY, blob_key TEXT NOT NULL, student_name TEXT,"
+        " original_filename TEXT, renamed_filename TEXT, target_printer TEXT, printer_serial TEXT,"
+        " upload_status TEXT NOT NULL, error_message TEXT, received_at TEXT, uploaded_at TEXT)"
+    )
+    conn.execute("INSERT INTO uploads (upload_id, blob_key, upload_status) VALUES ('u-old','k','done')")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(db, "DB_PATH", path)
+    db.init_db()
+    conn = sqlite3.connect(path)
+    try:
+        info = {row[1] for row in conn.execute("PRAGMA table_info(uploads)")}
+        row = conn.execute("SELECT upload_id, archive_path FROM uploads WHERE upload_id = 'u-old'").fetchone()
+    finally:
+        conn.close()
+    assert "archive_path" in info
+    assert row[0] == "u-old"
+    assert row[1] is None
 
 
 def test_migration_from_pre_pr4_uploads_schema(tmp_path, monkeypatch):

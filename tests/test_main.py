@@ -124,3 +124,23 @@ def test_station_services_are_skipped_without_a_web_section():
     # No web config -> nothing started (and in particular no open HTTP port).
     assert main._start_station_services([], {}) == []
     assert main._start_station_services([], {"printers": []}) == []
+
+
+def test_stop_service_sets_should_exit_when_stop_is_missing():
+    class UvicornLike:
+        should_exit = False
+
+    server = UvicornLike()
+    main._stop_service(server)
+    assert server.should_exit is True
+
+
+def test_stop_service_calls_stop_when_present():
+    stopped = []
+
+    class WatcherLike:
+        def stop(self):
+            stopped.append(True)
+
+    main._stop_service(WatcherLike())
+    assert stopped == [True]

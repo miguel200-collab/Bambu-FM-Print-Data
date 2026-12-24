@@ -236,6 +236,27 @@ def test_label_fails_closed_and_requires_key(seeded):
     assert db.get_job("job-1")["user_label"] is None
 
 
+def test_label_ambiguous_match_is_409_and_writes_nothing(tmp_db):
+    db.create_upload("u1", "incoming/u1", "ab123", "shared.gcode.3mf",
+                     "shared.gcode.3mf", "any", iso(T0))
+    db.mark_uploaded("u1", None, iso(T0), status="done")
+    db.create_upload("u2", "incoming/u2", "cd456", "shared.gcode.3mf",
+                     "shared.gcode.3mf", "any", iso(T0 + timedelta(hours=1)))
+    db.mark_uploaded("u2", None, iso(T0 + timedelta(hours=1)), status="done")
+    make_job("job-amb", "shared", start=iso(T0 + timedelta(hours=3)), end=iso(T0 + timedelta(hours=4)))
+    token = db.ensure_label_token("u2")
+    c = make_client()
+    r = c.post("/api/label-webhook", headers=KEY, json={
+        "job_id": "job-amb",
+        "outcome": "failed",
+        "source": "web",
+        "netid": "cd456",
+        "label_token": token,
+    })
+    assert r.status_code == 409
+    assert db.get_job("job-amb")["user_label"] is None
+
+
 def test_label_success_records_label_source_and_time(seeded):
     c = make_client()
     r = label(c, outcome="failed")

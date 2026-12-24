@@ -17,6 +17,20 @@ function post(pathname: string) {
   return POST(new Request("http://site/api/upload", { method: "POST", body: JSON.stringify({ pathname }) }));
 }
 
+describe("/api/upload — JSON body", () => {
+  it("returns 400 for malformed JSON", async () => {
+    const res = await POST(new Request("http://site/api/upload", { method: "POST", body: "not json" }));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "Invalid request." });
+  });
+
+  it("returns 400 for an empty body", async () => {
+    const res = await POST(new Request("http://site/api/upload", { method: "POST", body: "" }));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "Invalid request." });
+  });
+});
+
 describe("/api/upload — onBeforeGenerateToken", () => {
   it("accepts a sliced .gcode.3mf with a name and caps the size at 250 MB", async () => {
     const res = await post("incoming/ab123__any__bracket.gcode.3mf");
