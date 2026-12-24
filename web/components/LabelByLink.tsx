@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { Button } from "@/components/ui/button";
 import type { Outcome } from "@/lib/labeling";
 
 interface Props {
@@ -59,12 +60,12 @@ export function LabelByLink({ token, filename, printer }: Props) {
             {printer && <div className="print-sub">{printer}</div>}
           </div>
           <div className="print-actions">
-            <button type="button" className="btn ok" disabled={saving} onClick={() => submit("succeeded")}>
+            <Button variant="ok" size="sm" disabled={saving} onClick={() => submit("succeeded")}>
               Print succeeded
-            </button>
-            <button type="button" className="btn ghost" disabled={saving} onClick={() => submit("failed")}>
+            </Button>
+            <Button variant="ghost" size="sm" disabled={saving} onClick={() => submit("failed")}>
               Print failed
-            </button>
+            </Button>
           </div>
         </li>
       </ul>

@@ -1,6 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+
 type Props = {
   studentIdLabel: string;
   emailDomain: string;
@@ -48,7 +51,7 @@ export function RequestPersonalLink({
       <form className="form" onSubmit={onSubmit}>
         <div className="field">
           <label htmlFor="personal-netid">{studentIdLabel}</label>
-          <input
+          <Input
             id="personal-netid"
             type="text"
             placeholder="ab1234"
@@ -64,9 +67,9 @@ export function RequestPersonalLink({
             .
           </span>
         </div>
-        <button className="btn" type="submit" disabled={loading || !netid.trim()}>
+        <Button type="submit" disabled={loading || !netid.trim()}>
           {loading ? "Sending…" : "Email me my link"}
-        </button>
+        </Button>
         {error && <div className="form-msg err">{error}</div>}
         {message && <div className="form-msg ok">{message}</div>}
       </form>

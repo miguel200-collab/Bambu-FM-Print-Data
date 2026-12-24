@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { upload } from "@vercel/blob/client";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { usePrinterStatus } from "@/components/PrinterStatusProvider";
 import {
   buildPathname,
@@ -102,7 +104,7 @@ export function UploadForm({ uploadLegal }: Props) {
     <form className="form" onSubmit={onSubmit}>
       <div className="field">
         <label htmlFor="name">{studentIdLabel}</label>
-        <input
+        <Input
           id="name"
           type="text"
           placeholder="ab1234"
@@ -150,9 +152,9 @@ export function UploadForm({ uploadLegal }: Props) {
         </p>
       ) : null}
 
-      <button className="btn" type="submit" disabled={busy}>
+      <Button type="submit" disabled={busy}>
         {busy ? "Submitting…" : "Submit print"}
-      </button>
+      </Button>
 
       {progress !== null && (
         <div className="form-msg" aria-live="polite">

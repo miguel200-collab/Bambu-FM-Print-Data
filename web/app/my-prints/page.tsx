@@ -67,9 +67,9 @@ export default function MyPrintsPage({
           </div>
           <p>{FAILURE_DEFINITION}</p>
           {problem && (
-            <div className="form-msg err" style={{ marginBottom: "1rem" }}>
+            <div className="notice" style={{ marginBottom: "1rem" }}>
               {problem}{" "}
-              <a href="/my-prints/request" style={{ textDecoration: "underline" }}>
+              <a href="/my-prints/request">
                 Request a new link
               </a>
             </div>

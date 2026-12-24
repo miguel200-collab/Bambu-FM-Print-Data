@@ -1,6 +1,7 @@
 "use client";
 
 import { PrinterCard } from "@/components/PrinterCard";
+import { Reveal } from "@/components/Reveal";
 import { usePrinterStatus } from "@/components/PrinterStatusProvider";
 import { printerImage } from "@/lib/printerImages";
 
@@ -21,16 +22,15 @@ export function PrinterGrid() {
 
       {status === "loading" ? (
         <div className="center-note" aria-busy="true">
+          <span className="loading-bar" aria-hidden="true" />
           Loading printer status…
         </div>
       ) : online ? (
         <div className="grid">
-          {printers.map((p) => (
-            <PrinterCard
-              key={p.id}
-              printer={p}
-              imageSrc={printerImage(p.model ?? p.name)}
-            />
+          {printers.map((p, i) => (
+            <Reveal key={p.id} delay={Math.min(i, 4) * 0.05}>
+              <PrinterCard printer={p} imageSrc={printerImage(p.model ?? p.name)} />
+            </Reveal>
           ))}
         </div>
       ) : (

@@ -3,6 +3,7 @@
 import { UploadForm } from "@/components/UploadForm";
 import { PrinterGrid } from "@/components/PrinterGrid";
 import { ConnectionPill } from "@/components/ConnectionPill";
+import { Reveal } from "@/components/Reveal";
 import type { SiteLegalConfig } from "@/lib/siteLegal";
 
 interface Props {
@@ -29,39 +30,43 @@ export function HomePageContent({ legal }: Props) {
 
       <PrinterGrid />
 
-      <section id="submit" className="section form-section">
-        <div className="section-head">
-          <div>
-            <span className="section-index mono">[ 02 ]</span>
-            <span className="section-title">Submit a print</span>
+      <Reveal>
+        <section id="submit" className="section form-section">
+          <div className="section-head">
+            <div>
+              <span className="section-index mono">[ 02 ]</span>
+              <span className="section-title">Submit a print</span>
+            </div>
+            <span className="section-meta">.gcode.3mf only</span>
           </div>
-          <span className="section-meta">.gcode.3mf only</span>
-        </div>
-        <p>
-          Upload your sliced <span className="mono">.gcode.3mf</span>, then head
-          to the lab and start it from the station laptop in Bambu Farm Manager.
-        </p>
-        <UploadForm
-          uploadLegal={{
-            showUploadResearchNotice: legal.showUploadResearchNotice,
-            labShortName: legal.labShortName,
-            studentIdLabel: legal.studentIdLabel,
-            studentIdFieldHint: legal.studentIdFieldHint,
-          }}
-        />
-      </section>
+          <p>
+            Upload your sliced <span className="mono">.gcode.3mf</span>, then head
+            to the lab and start it from the station laptop in Bambu Farm Manager.
+          </p>
+          <UploadForm
+            uploadLegal={{
+              showUploadResearchNotice: legal.showUploadResearchNotice,
+              labShortName: legal.labShortName,
+              studentIdLabel: legal.studentIdLabel,
+              studentIdFieldHint: legal.studentIdFieldHint,
+            }}
+          />
+        </section>
+      </Reveal>
 
-      <section id="about" className="section">
-        <div className="section-head">
-          <div>
-            <span className="section-index mono">[ 03 ]</span>
-            <span className="section-title">About</span>
+      <Reveal>
+        <section id="about" className="section">
+          <div className="section-head">
+            <div>
+              <span className="section-index mono">[ 03 ]</span>
+              <span className="section-title">About</span>
+            </div>
           </div>
-        </div>
-        <p className="hero-sub" style={{ maxWidth: 640 }}>
-          {legal.aboutBlurb}
-        </p>
-      </section>
+          <p className="hero-sub" style={{ maxWidth: 640 }}>
+            {legal.aboutBlurb}
+          </p>
+        </section>
+      </Reveal>
     </>
   );
 }

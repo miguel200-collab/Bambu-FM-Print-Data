@@ -1,10 +1,11 @@
 import { PrintProgress } from "@/components/PrintProgress";
 import { StatusBadge } from "@/components/StatusBadge";
+import { printerImageAlt } from "@/lib/printerImages";
 import type { PublicPrinterSnapshot } from "@/lib/publicPrinters";
 
 interface Props {
   printer: PublicPrinterSnapshot;
-  /** Static illustration for this printer's model (see lib/printerImages.ts). */
+  /** Static photo for this printer's model (see lib/printerImages.ts). */
   imageSrc: string;
 }
 
@@ -14,15 +15,18 @@ function fmtTemp(t: number | null): string {
 
 export function PrinterCard({ printer, imageSrc }: Props) {
   const state = (printer.state || (printer.connected ? "IDLE" : "OFFLINE")).toUpperCase();
+  const alt = printerImageAlt(printer.model ?? printer.name);
 
   return (
-    <div className="card">
+    <article className="card">
       <div className="card-head">
         <div className="card-name">{printer.name}</div>
         <StatusBadge state={state} connected={printer.connected} />
       </div>
 
-      <img className="printer-image" src={imageSrc} alt="" aria-hidden="true" />
+      <div className="printer-photo">
+        <img className="printer-image" src={imageSrc} alt={alt} />
+      </div>
 
       <PrintProgress
         state={printer.state}
@@ -52,6 +56,6 @@ export function PrinterCard({ printer, imageSrc }: Props) {
           </div>
         </div>
       ) : null}
-    </div>
+    </article>
   );
 }

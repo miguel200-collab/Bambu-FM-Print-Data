@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import {
   outcomeFromLabel,
   type MyPrint,
@@ -137,7 +139,7 @@ export function LabelPrints({ personalLinksEnabled = false }: { personalLinksEna
       <form className="form" onSubmit={loadPrints}>
         <div className="field">
           <label htmlFor="label-netid">NetID</label>
-          <input
+          <Input
             id="label-netid"
             type="text"
             placeholder="ab1234"
@@ -147,9 +149,9 @@ export function LabelPrints({ personalLinksEnabled = false }: { personalLinksEna
           />
           <span className="hint">The same NetID you used when you submitted the file.</span>
         </div>
-        <button className="btn" type="submit" disabled={loading}>
+        <Button type="submit" disabled={loading}>
           {loading ? "Loading…" : "Show my prints"}
-        </button>
+        </Button>
         {error && <div className="form-msg err">{error}</div>}
       </form>
 
@@ -200,22 +202,22 @@ export function LabelPrints({ personalLinksEnabled = false }: { personalLinksEna
                   )}
                 </div>
                 <div className="print-actions">
-                  <button
-                    type="button"
-                    className="btn ok"
+                  <Button
+                    variant="ok"
+                    size="sm"
                     disabled={saving === p.job_id || !canLabel}
                     onClick={() => label(p, "succeeded")}
                   >
                     Print succeeded
-                  </button>
-                  <button
-                    type="button"
-                    className="btn ghost"
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
                     disabled={saving === p.job_id || !canLabel}
                     onClick={() => label(p, "failed")}
                   >
                     Print failed
-                  </button>
+                  </Button>
                 </div>
                 {msg?.msg && <div className={`form-msg ${msg.kind} print-msg`}>{msg.msg}</div>}
               </li>
