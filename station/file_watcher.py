@@ -58,7 +58,7 @@ import httpx
 
 import database as db
 from mqtt_listener import PrinterMonitor
-from station import gcode_features, printer_uploader
+from station import gcode_archive, gcode_features, printer_uploader
 from station.archive_verify import verify_archived_upload
 from station.blob_client import BlobClient, BlobListResult, blob_auth_headers
 from station.blob_urls import is_allowed_blob_url
@@ -139,11 +139,15 @@ class FileWatcher:
         inbox_dir: Optional[Path] = None,
         poll_interval: float = 0.0,
         delete_blob_safely_hook: Optional[Callable[[str, dict], None]] = None,
+        archive_disk_warn_bytes: int = gcode_archive.DEFAULT_ARCHIVE_DISK_WARN_BYTES,
+        archive_min_free_bytes: int = gcode_archive.DEFAULT_ARCHIVE_MIN_FREE_BYTES,
     ) -> None:
         self._token = blob_token
         self._delete_blob_safely_hook = delete_blob_safely_hook
         self._get_monitors = get_monitors
         self._poll_interval = float(poll_interval or 0.0)
+        self._archive_disk_warn_bytes = int(archive_disk_warn_bytes)
+        self._archive_min_free_bytes = int(archive_min_free_bytes)
         self._incoming = base_dir / "incoming"
         self._inbox = Path(inbox_dir) if inbox_dir else base_dir / "BambuSubmissions"
         self._incoming.mkdir(parents=True, exist_ok=True)
@@ -179,6 +183,14 @@ class FileWatcher:
                 log.info("FileWatcher: %d pending blob(s) on startup.", len(listed.blobs))
         except Exception as exc:  # don't let startup catch-up kill the watcher
             log.exception("FileWatcher startup catch-up failed: %s", exc)
+        try:
+            gcode_archive.catch_up(
+                self._inbox,
+                warn_bytes=self._archive_disk_warn_bytes,
+                min_free_bytes=self._archive_min_free_bytes,
+            )
+        except Exception as exc:
+            log.exception("FileWatcher G-code archive catch-up failed: %s", exc)
         self._thread = threading.Thread(
             target=self._run, name="file-watcher", daemon=True
         )
@@ -472,6 +484,24 @@ class FileWatcher:
                 file_size,
                 renamed_filename=archive.name if archive.name != renamed else None,
             )
+            try:
+                gcode_archive.record_processed_upload(
+                    self._inbox,
+                    archive,
+                    upload_id=upload_id,
+                    file_sha256=file_sha256,
+                    inbox_path=archive_rel,
+                    archive_file_size=file_size,
+                    archived_at=_now(),
+                    warn_bytes=self._archive_disk_warn_bytes,
+                    min_free_bytes=self._archive_min_free_bytes,
+                )
+            except Exception as archive_exc:  # noqa: BLE001 — inbox copy already landed
+                log.warning(
+                    "Research G-code archive failed for upload %s (non-fatal): %s",
+                    upload_id,
+                    archive_exc,
+                )
             # 2. Delete the blob (non-fatal; the outcome is recorded so a blob that
             #    could not be deleted is not mistaken for a NEW upload later).
             self._delete_blob_safely(upload_id, blob)

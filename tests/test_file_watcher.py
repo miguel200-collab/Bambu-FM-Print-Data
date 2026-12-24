@@ -624,8 +624,12 @@ def test_hostile_pathnames_can_never_write_outside_the_inbox(harness, pathname):
     stray = {p.name for p in harness.tmp_path.iterdir() if p.name not in allowed and not p.name.startswith("test_dataset")}
     assert stray == set(), f"files escaped the inbox: {stray}"
     archived = [p for p in harness.inbox.rglob("*") if p.is_file()]
-    assert len(archived) == 1
-    assert harness.inbox.resolve() in archived[0].resolve().parents
+    inbox_files = [p for p in archived if "_gcode#sha256" not in p.parts]
+    research_files = [p for p in archived if "_gcode#sha256" in p.parts]
+    assert len(inbox_files) == 1
+    assert len(research_files) == 1
+    assert harness.inbox.resolve() in inbox_files[0].resolve().parents
+    assert harness.inbox.resolve() in research_files[0].resolve().parents
 
 
 def test_parse_pathname_sanitizes_every_part():

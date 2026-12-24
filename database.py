@@ -35,7 +35,7 @@ from typing import Any, Optional, cast
 
 from station import families
 from station.gcode_features import CURATED_COLUMNS, EXTRACTOR_VERSION
-from station.matching import JobMatch, is_calibration_job, normalize_netid, parse_ts, pick_upload
+from station.matching import AMBIGUOUS, JobMatch, is_calibration_job, normalize_netid, parse_ts, pick_upload
 
 log = logging.getLogger(__name__)
 
@@ -125,6 +125,20 @@ CREATE TABLE IF NOT EXISTS file_features (
 );
 """
 
+_CREATE_GCODE_ARCHIVES = """
+CREATE TABLE IF NOT EXISTS gcode_archives (
+    archive_id         TEXT PRIMARY KEY,
+    upload_id          TEXT NOT NULL,
+    job_id             TEXT,
+    file_sha256        TEXT NOT NULL,
+    archive_path       TEXT NOT NULL,
+    inbox_path         TEXT,
+    archive_file_size  INTEGER,
+    archived_at        TEXT NOT NULL,
+    linked_at          TEXT
+);
+"""
+
 # Columns added after the first release. (table -> {column: sqlite type})
 _COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
     "print_jobs": {
@@ -151,6 +165,12 @@ _COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
 _INDEX_MIGRATIONS: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_uploads_done_undeleted "
     "ON uploads(upload_status, blob_deleted)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_gcode_archives_job "
+    "ON gcode_archives(job_id) WHERE job_id IS NOT NULL",
+    "CREATE INDEX IF NOT EXISTS idx_gcode_archives_upload "
+    "ON gcode_archives(upload_id)",
+    "CREATE INDEX IF NOT EXISTS idx_gcode_archives_sha "
+    "ON gcode_archives(file_sha256)",
 )
 
 # One-off backfills, run ONLY at the moment the column is first added, so they
@@ -205,6 +225,7 @@ def init_db() -> None:
         conn.execute(_CREATE_UPLOADS)
         conn.execute(_CREATE_DESIGN_FAMILIES)
         conn.execute(_create_file_features_sql())
+        conn.execute(_CREATE_GCODE_ARCHIVES)
         _migrate(conn)
     log.info("Database initialised at %s", DB_PATH)
 
@@ -608,6 +629,185 @@ def ensure_label_token(upload_id: str) -> str:
             (token, upload_id),
         )
         return token
+
+
+def record_gcode_archive(
+    upload_id: str,
+    file_sha256: str,
+    archive_path: str,
+    archive_file_size: int,
+    archived_at: str,
+    *,
+    inbox_path: Optional[str] = None,
+) -> str:
+    """Record the research archive for one processed upload. ``job_id`` stays NULL.
+
+    Idempotent: a second call for the same upload updates the unmatched row and
+    leaves any already-linked job rows pointing at the same SHA-256 path.
+    """
+    from station.gcode_archive import research_relpath
+
+    archive_path = research_relpath(file_sha256)
+    archive_id = f"upload:{upload_id}"
+    with _connect() as conn:
+        existing = conn.execute(
+            "SELECT archive_id FROM gcode_archives WHERE archive_id = ?",
+            (archive_id,),
+        ).fetchone()
+        if existing is None:
+            conn.execute(
+                """INSERT INTO gcode_archives
+                   (archive_id, upload_id, job_id, file_sha256, archive_path,
+                    inbox_path, archive_file_size, archived_at, linked_at)
+                   VALUES (?, ?, NULL, ?, ?, ?, ?, ?, NULL)""",
+                (
+                    archive_id, upload_id, file_sha256, archive_path,
+                    inbox_path, archive_file_size, archived_at,
+                ),
+            )
+        conn.execute(
+            """UPDATE gcode_archives
+               SET file_sha256 = ?, archive_path = ?, inbox_path = ?,
+                   archive_file_size = ?
+               WHERE upload_id = ?""",
+            (file_sha256, archive_path, inbox_path, archive_file_size, upload_id),
+        )
+    return archive_id
+
+
+def gcode_archive_for_upload(upload_id: str) -> Optional[sqlite3.Row]:
+    """Unmatched or latest archive row for an upload, or None."""
+    with _connect() as conn:
+        return conn.execute(
+            """SELECT * FROM gcode_archives WHERE upload_id = ?
+               ORDER BY CASE WHEN job_id IS NULL THEN 0 ELSE 1 END, archived_at DESC
+               LIMIT 1""",
+            (upload_id,),
+        ).fetchone()
+
+
+def gcode_archive_for_job(job_id: str, *, link: bool = True) -> Optional[sqlite3.Row]:
+    """Research archive row for a print job, linking the match first when asked."""
+    if link:
+        link_job_gcode_archive(job_id)
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT * FROM gcode_archives WHERE job_id = ?", (job_id,)
+        ).fetchone()
+
+
+def link_job_gcode_archive(job_id: str) -> Optional[sqlite3.Row]:
+    """Attach ``job_id`` to the matched upload's research archive.
+
+    ``job_id`` is unknown when the file is archived, so the link is written here
+    at match time. Ambiguous matches are left unlinked. A reprint of the same
+    upload inserts a second row that shares the SHA-256 path. Idempotent.
+    """
+    with _connect() as conn:
+        already = conn.execute(
+            "SELECT * FROM gcode_archives WHERE job_id = ?", (job_id,)
+        ).fetchone()
+        if already is not None:
+            sha = already["file_sha256"]
+            if sha:
+                from station.gcode_archive import research_relpath
+
+                expected = research_relpath(str(sha))
+                if already["archive_path"] != expected:
+                    conn.execute(
+                        "UPDATE gcode_archives SET archive_path = ? WHERE job_id = ?",
+                        (expected, job_id),
+                    )
+                    already = conn.execute(
+                        "SELECT * FROM gcode_archives WHERE job_id = ?", (job_id,)
+                    ).fetchone()
+            return already
+
+    job = get_job(job_id)
+    if job is None:
+        return None
+    match = find_upload_for_job(job["subtask_name"], job["start_time"])
+    if match.upload is None or match.confidence == AMBIGUOUS:
+        return None
+    upload_id = match.upload["upload_id"]
+    with _connect() as conn:
+        upload = conn.execute(
+            """SELECT upload_id, file_sha256, archive_path, archive_file_size
+               FROM uploads WHERE upload_id = ?""",
+            (upload_id,),
+        ).fetchone()
+        source = conn.execute(
+            """SELECT * FROM gcode_archives WHERE upload_id = ?
+               ORDER BY CASE WHEN job_id IS NULL THEN 0 ELSE 1 END, archived_at ASC
+               LIMIT 1""",
+            (upload_id,),
+        ).fetchone()
+        from station.gcode_archive import research_relpath
+
+        if source is None:
+            if upload is None or not upload["file_sha256"]:
+                return None
+            file_sha256 = str(upload["file_sha256"])
+            archive_path = research_relpath(file_sha256)
+            size = upload["archive_file_size"]
+            inbox_path = str(upload["archive_path"]) if upload["archive_path"] else None
+            archived_at = datetime.now(timezone.utc).isoformat()
+        else:
+            file_sha256 = str(source["file_sha256"])
+            archive_path = research_relpath(file_sha256)
+            size = source["archive_file_size"]
+            inbox_path = source["inbox_path"]
+            archived_at = str(source["archived_at"])
+
+        unmatched = conn.execute(
+            "SELECT archive_id FROM gcode_archives WHERE upload_id = ? AND job_id IS NULL",
+            (upload_id,),
+        ).fetchone()
+        linked_at = datetime.now(timezone.utc).isoformat()
+        if unmatched is not None:
+            conn.execute(
+                """UPDATE gcode_archives
+                   SET job_id = ?, linked_at = ?, file_sha256 = ?, archive_path = ?
+                   WHERE archive_id = ? AND job_id IS NULL""",
+                (job_id, linked_at, file_sha256, archive_path, unmatched["archive_id"]),
+            )
+        else:
+            conn.execute(
+                """INSERT OR IGNORE INTO gcode_archives
+                   (archive_id, upload_id, job_id, file_sha256, archive_path,
+                    inbox_path, archive_file_size, archived_at, linked_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    f"job:{job_id}", upload_id, job_id, file_sha256, archive_path,
+                    inbox_path, size, archived_at, linked_at,
+                ),
+            )
+        return conn.execute(
+            "SELECT * FROM gcode_archives WHERE job_id = ?", (job_id,)
+        ).fetchone()
+
+
+def list_done_uploads_for_gcode_catch_up() -> list[sqlite3.Row]:
+    """Done uploads that have an inbox path, oldest first."""
+    with _connect() as conn:
+        return conn.execute(
+            """SELECT upload_id, archive_path, file_sha256, archive_file_size, received_at
+               FROM uploads
+               WHERE upload_status = 'done' AND archive_path IS NOT NULL
+               ORDER BY received_at ASC, upload_id ASC"""
+        ).fetchall()
+
+
+def list_job_ids_without_gcode_archive() -> list[str]:
+    """Print job ids that do not yet have a research-archive link."""
+    with _connect() as conn:
+        rows = conn.execute(
+            """SELECT j.job_id FROM print_jobs j
+               LEFT JOIN gcode_archives g ON g.job_id = j.job_id
+               WHERE g.job_id IS NULL
+               ORDER BY j.start_time ASC, j.job_id ASC"""
+        ).fetchall()
+    return [str(row["job_id"]) for row in rows]
 
 
 def archive_for_job(job_id: str) -> Optional[tuple[str, str]]:

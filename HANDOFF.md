@@ -1,5 +1,21 @@
 # Handoff
 
+G-code research archive keyed by `job_id` and `file_sha256`, plus a disk-use warning. Branch from `main` at `458fce5`. Do not merge from this note, and do not deploy or publish. Vercel is deployed manually on Jan 3.
+
+## G-code research archive
+
+Every processed upload still lands in the student inbox at `web.inbox_dir/<netid>/`. Matching, blob-delete verification, and personal-print downloads still read `uploads.archive_path`. A second copy is stored at `web.inbox_dir/_gcode#sha256/<file_sha256>.gcode.3mf`. Identical bytes share that file. The folder name contains `#`, which a sanitized NetID cannot contain, so a student folder cannot collide with it. `gcode_archives.archive_path` always stores that research path, never the student inbox path.
+
+`job_id` is unknown at upload time. `gcode_archives` records the upload with `job_id` NULL. The station writes `job_id` when a print job matches that upload (job start, job end, and startup catch-up). Ambiguous matches stay unlinked. A reprint of the same upload gets its own row that points at the same SHA-256 file.
+
+`init_db` creates `gcode_archives` with `CREATE TABLE IF NOT EXISTS` and the related indexes. The migration is additive and rerunnable. Existing `print_jobs` and `uploads` rows are left unchanged.
+
+Disk warning defaults: `web.archive_disk_warn_bytes` = 21474836480 (20 GiB used) and `web.archive_min_free_bytes` = 5368709120 (5 GiB free). Crossing either threshold logs a warning and updates `station.gcode_archive.last_disk_status()`. Archives are never deleted. Existing `config.json` files keep working without these keys.
+
+Restart MakerLabStation after pull so `init_db` and catch-up run. No port or inbox path change. Optional: add the two disk keys to `config.json` if the defaults should change.
+
+## Earlier handoff notes
+
 Audit fixes for M6, M7, L3, and L4, plus regression tests for M2 and M5. Branch from `main` at `74a710a`. Do not merge from this note, and do not deploy or publish. Vercel is deployed manually on Jan 3.
 
 ## What changed
@@ -72,3 +88,5 @@ Point `STATION_API_URL` at the station API. For screenshots in this branch, a lo
 ## Deploy
 
 Do not deploy this branch until the manual Jan 3 release. Restart the station process after pulling so `init_db` runs. No config key, port, or path changes. No Vercel env changes. After station restart, a unique-match label saves, and an ambiguous match returns 409 with nothing written.
+
+For the G-code research archive on this branch: pull, restart MakerLabStation in place, confirm `makerlab.log` shows database initialised, then after a test upload confirm Windows and the NSSM service created `C:\BambuSubmissions\_gcode#sha256\` and published the file with `os.replace`. Hash it with `Get-FileHash -Algorithm SHA256 -LiteralPath 'C:\BambuSubmissions\_gcode#sha256\<sha>.gcode.3mf'` (single quotes are required because of `#`) and match `uploads.file_sha256`. After that file is printed, `gcode_archives.job_id` is filled. Confirm the nightly backup copied the `_gcode#sha256` folder. Disk keys in `config.json` are optional. Any later route, UI, or API that exposes the research path must encode `#` as `%23`.

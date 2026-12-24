@@ -155,6 +155,27 @@ def _start_station_services(
         except ImportError as exc:
             log.warning("file_watcher unavailable (missing dependency): %s", exc)
         else:
+            from station.gcode_archive import (
+                DEFAULT_ARCHIVE_DISK_WARN_BYTES,
+                DEFAULT_ARCHIVE_MIN_FREE_BYTES,
+            )
+
+            def _positive_int(raw: object, default: int) -> int:
+                if isinstance(raw, bool) or raw is None:
+                    return default
+                if isinstance(raw, int):
+                    return raw if raw > 0 else default
+                if isinstance(raw, float):
+                    value = int(raw)
+                    return value if value > 0 else default
+                if isinstance(raw, str):
+                    try:
+                        value = int(raw)
+                    except ValueError:
+                        return default
+                    return value if value > 0 else default
+                return default
+
             watcher = FileWatcher(
                 blob_token=blob_token,
                 get_monitors=get_monitors,
@@ -163,6 +184,14 @@ def _start_station_services(
                 # 0 = webhook-driven (no continuous polling); set poll_interval_s
                 # in config to enable a rare safety-net fallback poll.
                 poll_interval=float(web_cfg.get("poll_interval_s", 0) or 0),
+                archive_disk_warn_bytes=_positive_int(
+                    web_cfg.get("archive_disk_warn_bytes"),
+                    DEFAULT_ARCHIVE_DISK_WARN_BYTES,
+                ),
+                archive_min_free_bytes=_positive_int(
+                    web_cfg.get("archive_min_free_bytes"),
+                    DEFAULT_ARCHIVE_MIN_FREE_BYTES,
+                ),
             )
             watcher.start()
             services.append(watcher)

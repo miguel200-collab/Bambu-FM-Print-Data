@@ -158,7 +158,7 @@ def test_a_students_whole_journey(system):
 
     snap = backup_db.backup(db.DB_PATH, system.tmp_path / "backups", system.inbox)
     assert snap["row_counts"]["print_jobs"] == 1 and snap["row_counts"]["file_features"] == 1
-    assert snap["archive"]["copied"] == 1
+    assert snap["archive"]["copied"] == 2
     restored = sqlite3.connect(snap["snapshot"])
     try:
         assert restored.execute("SELECT user_label FROM print_jobs").fetchone()[0] == 1
