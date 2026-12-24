@@ -1,5 +1,25 @@
 # Handoff
 
+Job-end actuals for spring failure research: `progress_pct_at_end`, `actual_printer_serial`, and `actual_filament_type`, stored next to the slicer setting in the uploaded file and the declared printer. Branch from `main` at `152c5bf`. Do not merge from this note, and do not deploy or publish. Vercel is deployed manually on Jan 3.
+
+## Job-end actuals
+
+When a tracked print reaches FINISH, FAILED, or IDLE-after-start (stored as `CANCELED`), the listener writes:
+
+- `print_jobs.progress_pct_at_end` from the last valid `mc_percent` on the end report, or from the last RUNNING/PAUSE/PREPARE report if the end report omits it
+- `print_jobs.actual_printer_serial` from the MQTT monitor that received the report
+- `print_jobs.actual_filament_type` from the tray the print used (`ams.tray_now`: `254` = external `vt_tray`, otherwise the AMS tray with that global id). If `tray_now` is missing, the listener uses the only source that reports a type; if both external and AMS report a type, it stores NULL
+
+`sliced_filament_type` is copied from the matched upload's `file_features.filament_type` (the slicer setting in the uploaded file). `declared_printer_serial` is `uploads.target_printer` when that is not `any`, otherwise `uploads.printer_serial`. Those columns are never overwritten by printer telemetry. Existing `filament_type` and `printer_serial` keep their previous meaning.
+
+Missing or malformed MQTT fields store NULL. The listener does not crash.
+
+Migration: `init_db` adds the five columns with `ALTER TABLE ... ADD COLUMN` when they are missing. Additive and rerunnable. Existing rows stay unchanged; old jobs keep NULL in the new columns.
+
+Restart MakerLabStation after pull so `init_db` runs. No port, inbox path, or config key change.
+
+## Earlier handoff notes
+
 G-code research archive keyed by `job_id` and `file_sha256`, plus a disk-use warning. Branch from `main` at `458fce5`. Do not merge from this note, and do not deploy or publish. Vercel is deployed manually on Jan 3.
 
 ## G-code research archive
@@ -90,3 +110,5 @@ Point `STATION_API_URL` at the station API. For screenshots in this branch, a lo
 Do not deploy this branch until the manual Jan 3 release. Restart the station process after pulling so `init_db` runs. No config key, port, or path changes. No Vercel env changes. After station restart, a unique-match label saves, and an ambiguous match returns 409 with nothing written.
 
 For the G-code research archive on this branch: pull, restart MakerLabStation in place, confirm `makerlab.log` shows database initialised, then after a test upload confirm Windows and the NSSM service created `C:\BambuSubmissions\_gcode#sha256\` and published the file with `os.replace`. Hash it with `Get-FileHash -Algorithm SHA256 -LiteralPath 'C:\BambuSubmissions\_gcode#sha256\<sha>.gcode.3mf'` (single quotes are required because of `#`) and match `uploads.file_sha256`. After that file is printed, `gcode_archives.job_id` is filled. Confirm the nightly backup copied the `_gcode#sha256` folder. Disk keys in `config.json` are optional. Any later route, UI, or API that exposes the research path must encode `#` as `%23`.
+
+For job-end actuals: after a test print finishes, fails, or is canceled, the `print_jobs` row shows `progress_pct_at_end`, `actual_printer_serial`, and `actual_filament_type`. `sliced_filament_type` still matches the slicer setting in the uploaded file, and `declared_printer_serial` still matches the upload target or the printer the file was pushed to.

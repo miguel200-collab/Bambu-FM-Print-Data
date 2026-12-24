@@ -37,6 +37,10 @@ _PROGRESS_STATES = _ACTIVE_STATES | {"PAUSE"}
 # States that mean "the print job has ended"
 _TERMINAL_STATES = {"FINISH", "FAILED"}
 
+# Bambu tray_now: 254 = external / vt_tray, 255 = none loaded.
+_EXTERNAL_TRAY_NOW = 254
+_NO_TRAY_NOW = 255
+
 
 @dataclass
 class PrintEndEvent:
@@ -44,7 +48,7 @@ class PrintEndEvent:
     job_id: str
     printer_name: str
     subtask_name: Optional[str]
-    final_state: str  # "FINISH" or "FAILED"
+    final_state: str  # "FINISH", "FAILED", or "CANCELED"
 
 
 class PrinterMonitor:
@@ -95,6 +99,12 @@ class PrinterMonitor:
         self._mc_percent: Optional[int] = None
         self._mc_remaining_minutes: Optional[int] = None
         self._gcode_state: Optional[str] = None
+        # Last progress / loaded filament seen while this job was active. Kept
+        # after FINISH/FAILED/IDLE clears the live snapshot fields.
+        self._job_mc_percent: Optional[int] = None
+        self._end_report_mc_percent: Optional[int] = None
+        self._loaded_filament_type: Optional[str] = None
+        self._loaded_filament_reason: Optional[str] = None
         # Camera JPEG URL reported by the printer (from the ipcam topic).
         self._camera_url: Optional[str] = None
 
@@ -242,11 +252,16 @@ class PrinterMonitor:
                         self._camera_url = url
             return
 
-        self._update_telemetry(print_data)
-
-        new_state: Optional[str] = print_data.get("gcode_state")
-        if new_state is None:
+        try:
+            self._update_telemetry(print_data)
+        except Exception as exc:  # noqa: BLE001 — a bad report must not stop the MQTT loop
+            log.warning("[%s] Ignoring printer telemetry after error: %s", self._name, exc)
             return
+
+        new_state_raw = print_data.get("gcode_state")
+        if not isinstance(new_state_raw, str) or not new_state_raw:
+            return
+        new_state = new_state_raw
 
         with self._lock:
             self._gcode_state = new_state
@@ -299,9 +314,17 @@ class PrinterMonitor:
                     "[%s] Terminal state %s with no tracked job — ignoring.", self._name, new_state
                 )
 
+        elif new_state == "IDLE" and self._current_job_id:
+            # An aborted Bambu print returns to IDLE rather than FAILED.
+            self._on_print_end("CANCELED")
+
     def _on_print_start(self) -> None:
         self._current_job_id = str(uuid.uuid4())
         self._print_error = None  # reset per-job error tracking
+        # Telemetry for this start report already ran, so keep any progress and
+        # loaded filament resolved from that message.
+        self._job_mc_percent = self._mc_percent
+        self._end_report_mc_percent = None
         now = datetime.now(timezone.utc).isoformat()
         log.info("[%s] Job started: %s  file=%s", self._name, self._current_job_id, self._subtask_name)
 
@@ -320,6 +343,10 @@ class PrinterMonitor:
             db.link_job_gcode_archive(self._current_job_id)
         except Exception as exc:  # noqa: BLE001 — archive link must not drop the job row
             log.warning("[%s] G-code archive link failed at job start: %s", self._name, exc)
+        try:
+            db.fill_declared_job_fields(self._current_job_id)
+        except Exception as exc:  # noqa: BLE001 — declared fields must not drop the job row
+            log.warning("[%s] Declared job fields failed at job start: %s", self._name, exc)
 
     def _on_print_end(self, final_state: str) -> None:
         now = datetime.now(timezone.utc).isoformat()
@@ -337,10 +364,35 @@ class PrinterMonitor:
             filament_type=self._filament_type,
             print_error=self._print_error,
         )
+        progress = (
+            self._end_report_mc_percent
+            if self._end_report_mc_percent is not None
+            else self._job_mc_percent
+        )
+        actual_serial = self._serial if isinstance(self._serial, str) and self._serial else None
+        actual_filament = self._loaded_filament_type
+        log.info(
+            "[%s] Job %s end actuals: progress=%s serial=%s filament=%s (%s)",
+            self._name, job_id, progress, actual_serial, actual_filament,
+            self._loaded_filament_reason or "no loaded tray resolved",
+        )
+        try:
+            db.record_job_end_actuals(
+                job_id,
+                progress_pct_at_end=progress,
+                actual_printer_serial=actual_serial,
+                actual_filament_type=actual_filament,
+            )
+        except Exception as exc:  # noqa: BLE001 — actuals must not drop the end row
+            log.warning("[%s] Recording job-end actuals failed: %s", self._name, exc)
         try:
             db.link_job_gcode_archive(job_id)
         except Exception as exc:  # noqa: BLE001
             log.warning("[%s] G-code archive link failed at job end: %s", self._name, exc)
+        try:
+            db.fill_declared_job_fields(job_id)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("[%s] Declared job fields failed at job end: %s", self._name, exc)
 
         self._event_queue.put(PrintEndEvent(
             job_id=job_id,
@@ -350,6 +402,10 @@ class PrinterMonitor:
         ))
 
         self._current_job_id = None
+        self._job_mc_percent = None
+        self._end_report_mc_percent = None
+        self._loaded_filament_type = None
+        self._loaded_filament_reason = None
 
     # ------------------------------------------------------------------
     # Telemetry helpers
@@ -376,16 +432,19 @@ class PrinterMonitor:
 
             state_raw = print_data.get("gcode_state", self._gcode_state)
             state = state_raw.upper() if isinstance(state_raw, str) else ""
+            pct = self._parse_mc_percent(print_data.get("mc_percent"))
             if state in _PROGRESS_STATES:
-                pct = self._parse_mc_percent(print_data.get("mc_percent"))
                 if pct is not None:
                     self._mc_percent = pct
+                    self._job_mc_percent = pct
                 remaining = self._parse_mc_remaining_minutes(print_data.get("mc_remaining_time"))
                 if remaining is not None:
                     self._mc_remaining_minutes = remaining
             else:
                 self._mc_percent = None
                 self._mc_remaining_minutes = None
+                if pct is not None and self._current_job_id:
+                    self._end_report_mc_percent = pct
 
             # Capture a non-zero print_error so a future team can see why a job failed.
             err = print_data.get("print_error")
@@ -397,6 +456,10 @@ class PrinterMonitor:
 
             # Filament type: try vt_tray (non-AMS) first, then first AMS tray.
             self._filament_type = self._extract_filament(print_data) or self._filament_type
+            loaded, reason = self._extract_loaded_filament(print_data)
+            if loaded:
+                self._loaded_filament_type = loaded
+                self._loaded_filament_reason = reason
 
     @staticmethod
     def _parse_mc_number(raw: object) -> Optional[int]:
@@ -426,23 +489,120 @@ class PrinterMonitor:
         return max(0, mins)
 
     @staticmethod
+    def _tray_type(tray: object) -> Optional[str]:
+        if not isinstance(tray, dict):
+            return None
+        ft = tray.get("tray_type")
+        if isinstance(ft, str) and ft.strip():
+            return ft.strip()
+        return None
+
+    @staticmethod
     def _extract_filament(print_data: dict) -> Optional[str]:
         """Best-effort extraction of the active filament type from a print payload."""
         vt = print_data.get("vt_tray")
-        if isinstance(vt, dict):
-            ft = vt.get("tray_type")
-            if ft:
-                return str(ft)
+        ft = PrinterMonitor._tray_type(vt)
+        if ft:
+            return ft
 
         ams_obj = print_data.get("ams")
         if isinstance(ams_obj, dict):
-            for ams_unit in ams_obj.get("ams", []):
-                for tray in ams_unit.get("tray", []):
-                    ft = tray.get("tray_type")
-                    if ft:
-                        return str(ft)
+            units = ams_obj.get("ams", [])
+            if not isinstance(units, list):
+                return None
+            for ams_unit in units:
+                if not isinstance(ams_unit, dict):
+                    continue
+                trays = ams_unit.get("tray", [])
+                if not isinstance(trays, list):
+                    continue
+                for tray in trays:
+                    tray_ft = PrinterMonitor._tray_type(tray)
+                    if tray_ft:
+                        return tray_ft
 
         return None
+
+    @staticmethod
+    def _ams_global_id(ams_id: object, tray_id: object) -> Optional[int]:
+        unit = PrinterMonitor._parse_mc_number(ams_id)
+        slot = PrinterMonitor._parse_mc_number(tray_id)
+        if unit is None:
+            return None
+        # AMS-HT units use id >= 128 and a single tray; the unit id is the global id.
+        if unit >= 128:
+            return unit
+        if slot is None:
+            return None
+        return unit * 4 + slot
+
+    @classmethod
+    def _extract_loaded_filament(cls, print_data: dict) -> tuple[Optional[str], str]:
+        """Pick the filament the current print is using.
+
+        Prefer ``ams.tray_now``: 254 is the external ``vt_tray``, 255 means none
+        loaded, any other value is the AMS global tray id. When ``tray_now`` is
+        missing, use the only source that reports a type. If both the external
+        spool and an AMS tray report a type and ``tray_now`` is absent, return
+        NULL rather than guess.
+        """
+        if not isinstance(print_data, dict):
+            return None, "print payload is not an object"
+
+        ams_obj = print_data.get("ams")
+        tray_now = None
+        if isinstance(ams_obj, dict):
+            tray_now = cls._parse_mc_number(ams_obj.get("tray_now"))
+
+        vt_type = cls._tray_type(print_data.get("vt_tray"))
+
+        ams_by_id: dict[int, str] = {}
+        ams_types: list[str] = []
+        if isinstance(ams_obj, dict):
+            units = ams_obj.get("ams", [])
+            if isinstance(units, list):
+                for ams_unit in units:
+                    if not isinstance(ams_unit, dict):
+                        continue
+                    trays = ams_unit.get("tray", [])
+                    if not isinstance(trays, list):
+                        continue
+                    for tray in trays:
+                        tray_ft = cls._tray_type(tray)
+                        if not tray_ft:
+                            continue
+                        ams_types.append(tray_ft)
+                        tray_id = tray.get("id") if isinstance(tray, dict) else None
+                        global_id = cls._ams_global_id(ams_unit.get("id"), tray_id)
+                        if global_id is not None:
+                            ams_by_id[global_id] = tray_ft
+
+        if tray_now is not None:
+            if tray_now == _NO_TRAY_NOW:
+                return None, "tray_now=255 (none loaded)"
+            if tray_now == _EXTERNAL_TRAY_NOW:
+                if vt_type:
+                    return vt_type, "tray_now=254 external vt_tray"
+                return None, "tray_now=254 but vt_tray.tray_type missing"
+            if tray_now in ams_by_id:
+                return ams_by_id[tray_now], f"tray_now={tray_now} AMS tray"
+            return None, f"tray_now={tray_now} but that AMS tray has no tray_type"
+
+        sources = []
+        if vt_type:
+            sources.append(("external vt_tray", vt_type))
+        unique_ams = list(dict.fromkeys(ams_types))
+        if len(unique_ams) == 1:
+            sources.append(("single AMS tray_type", unique_ams[0]))
+        elif len(unique_ams) > 1:
+            return None, "tray_now missing and multiple AMS tray types loaded"
+
+        if len(sources) == 1:
+            reason, value = sources[0]
+            return value, f"tray_now missing; {reason}"
+        if len(sources) > 1:
+            return None, "tray_now missing and both vt_tray and AMS report a type"
+        return None, "no vt_tray or AMS tray_type in report"
 
     # ------------------------------------------------------------------
     # Utility

@@ -67,7 +67,12 @@ CREATE TABLE IF NOT EXISTS print_jobs (
     era             INTEGER,         -- 1 = quarantined, 2 = clean era
     layer_height    REAL,
     infill_density  REAL,
-    wall_loops      INTEGER
+    wall_loops      INTEGER,
+    progress_pct_at_end     INTEGER,  -- last mc_percent when the job ended
+    actual_printer_serial   TEXT,     -- MQTT monitor that saw the end report
+    actual_filament_type    TEXT,     -- loaded tray / external spool at end
+    sliced_filament_type    TEXT,     -- slicer filament from the matched upload
+    declared_printer_serial TEXT      -- student target, or the printer the file was pushed to
 );
 """
 
@@ -145,6 +150,11 @@ _COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
         "print_error": "INTEGER",
         "label_source": "TEXT",
         "era": "INTEGER",
+        "progress_pct_at_end": "INTEGER",
+        "actual_printer_serial": "TEXT",
+        "actual_filament_type": "TEXT",
+        "sliced_filament_type": "TEXT",
+        "declared_printer_serial": "TEXT",
     },
     "uploads": {
         "era": "INTEGER",
@@ -333,6 +343,105 @@ def update_job_end(
     with _connect() as conn:
         conn.execute(sql, values)
     log.info("Job ended: %s  state=%s", job_id, final_state)
+
+
+def record_job_end_actuals(
+    job_id: str,
+    *,
+    progress_pct_at_end: Optional[int],
+    actual_printer_serial: Optional[str],
+    actual_filament_type: Optional[str],
+) -> None:
+    """Store printer-reported end facts. NULL is written when a field is missing.
+
+    Does not touch ``sliced_filament_type``, ``declared_printer_serial``,
+    ``filament_type``, or ``printer_serial``.
+    """
+    sql = """
+        UPDATE print_jobs
+        SET progress_pct_at_end = ?,
+            actual_printer_serial = ?,
+            actual_filament_type = ?
+        WHERE job_id = ?
+    """
+    with _connect() as conn:
+        conn.execute(
+            sql,
+            (progress_pct_at_end, actual_printer_serial, actual_filament_type, job_id),
+        )
+    log.info(
+        "Job end actuals: %s  progress=%s  serial=%s  filament=%s",
+        job_id, progress_pct_at_end, actual_printer_serial, actual_filament_type,
+    )
+
+
+def fill_declared_job_fields(job_id: str) -> None:
+    """Copy the slicer filament and declared printer onto the job if still empty.
+
+    ``sliced_filament_type`` is the slicer setting in the uploaded file, read
+    from the matched upload's ``file_features``. Declared printer is
+    ``uploads.target_printer`` when that is a real serial, otherwise
+    ``uploads.printer_serial`` (the printer the file was pushed to). Ambiguous
+    matches leave both columns unchanged. Never overwrites a value already stored.
+    """
+    job = get_job(job_id)
+    if job is None:
+        return
+    match = find_upload_for_job(job["subtask_name"], job["start_time"])
+    if match.upload is None or match.confidence == AMBIGUOUS:
+        return
+    upload_id = match.upload["upload_id"]
+    with _connect() as conn:
+        upload = conn.execute(
+            """SELECT target_printer, printer_serial, file_sha256
+               FROM uploads WHERE upload_id = ?""",
+            (upload_id,),
+        ).fetchone()
+        if upload is None:
+            return
+        declared_printer: Optional[str] = None
+        target = (upload["target_printer"] or "").strip()
+        if target and target.lower() != "any":
+            declared_printer = target
+        elif upload["printer_serial"]:
+            declared_printer = str(upload["printer_serial"])
+        sliced_filament: Optional[str] = None
+        sha = upload["file_sha256"]
+        if sha:
+            feat = conn.execute(
+                "SELECT filament_type, raw_json FROM file_features WHERE file_sha256 = ?",
+                (sha,),
+            ).fetchone()
+            if feat is not None:
+                raw_type = feat["filament_type"]
+                if isinstance(raw_type, str) and raw_type.strip():
+                    sliced_filament = raw_type.strip()
+                elif feat["raw_json"]:
+                    try:
+                        payload = json.loads(feat["raw_json"])
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        payload = None
+                    if isinstance(payload, dict):
+                        curated = payload.get("curated")
+                        if isinstance(curated, dict):
+                            cand = curated.get("filament_type")
+                            if isinstance(cand, str) and cand.strip():
+                                sliced_filament = cand.strip()
+        current = conn.execute(
+            """SELECT sliced_filament_type, declared_printer_serial
+               FROM print_jobs WHERE job_id = ?""",
+            (job_id,),
+        ).fetchone()
+        if current is None:
+            return
+        new_filament = current["sliced_filament_type"] or sliced_filament
+        new_printer = current["declared_printer_serial"] or declared_printer
+        conn.execute(
+            """UPDATE print_jobs
+               SET sliced_filament_type = ?, declared_printer_serial = ?
+               WHERE job_id = ?""",
+            (new_filament, new_printer, job_id),
+        )
 
 
 def get_job(job_id: str) -> Optional[sqlite3.Row]:
