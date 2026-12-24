@@ -42,8 +42,10 @@ export function LabelByLink({ token, filename, printer }: Props) {
   if (done) {
     return (
       <div className="form-msg ok">
-        Saved — you labeled this print as {done === "failed" ? "failed" : "succeeded"}. Thank
-        you! <a href="/label" style={{ textDecoration: "underline" }}>Label another print</a>
+        Saved: {done === "failed" ? "failed" : "succeeded"}. Thank you!{" "}
+        <a href="/label" style={{ textDecoration: "underline" }}>
+          Label another print
+        </a>
       </div>
     );
   }

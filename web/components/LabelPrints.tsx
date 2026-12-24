@@ -88,7 +88,7 @@ export function LabelPrints({ personalLinksEnabled = false }: { personalLinksEna
         ...m,
         [job.job_id]: {
           kind: "err",
-          msg: "This device did not submit that file. Use the email link or submit from this browser, then try again.",
+          msg: "This device didn't submit that file. Label it from My prints or the email link.",
         },
       }));
       return;
@@ -155,16 +155,21 @@ export function LabelPrints({ personalLinksEnabled = false }: { personalLinksEna
 
       {prints !== null && prints.length === 0 && (
         <div className="center-note" style={{ marginTop: "1.5rem" }}>
-          No finished prints from the last {windowDays} days were found for that NetID
-          {personalLinksEnabled
-            ? " on this device. Submit from this browser, or use "
-            : ". A print shows up here after it ends, if it was printed from a file you submitted through this site."}
-          {personalLinksEnabled && (
-            <a href="/my-prints/request" style={{ textDecoration: "underline" }}>
-              My prints
-            </a>
+          {personalLinksEnabled ? (
+            <>
+              No finished prints from the last {windowDays} days on this device. See{" "}
+              <a href="/my-prints/request" style={{ textDecoration: "underline" }}>
+                My prints
+              </a>{" "}
+              for your full history.
+            </>
+          ) : (
+            <>
+              No finished prints from the last {windowDays} days were found for that NetID. A print
+              shows up here after it ends, if it was printed from a file you submitted through this
+              site.
+            </>
           )}
-          {personalLinksEnabled && " for your full history."}
         </div>
       )}
 
@@ -188,7 +193,9 @@ export function LabelPrints({ personalLinksEnabled = false }: { personalLinksEna
                   )}
                   {!canLabel && !current && (
                     <div className="print-sub">
-                      Submit prints from this browser to label here, or use an email link when available.
+                      {personalLinksEnabled
+                        ? "Submitted from another device. Label it from My prints."
+                        : "Submitted from another device. Label it from the email link."}
                     </div>
                   )}
                 </div>

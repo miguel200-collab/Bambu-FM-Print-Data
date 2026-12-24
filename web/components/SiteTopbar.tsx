@@ -38,7 +38,7 @@ export function SiteTopbar({
             Submit
           </a>
           <a href="/label" className={active === "label" ? "active" : undefined}>
-            Label
+            Label a print
           </a>
           {showMyPrints ? (
             <a href="/my-prints/request" className={active === "myprints" ? "active" : undefined}>

@@ -8,7 +8,6 @@ export function PrinterGrid() {
   const { status, printers } = usePrinterStatus();
 
   const online = status === "online";
-  const connectedCount = printers.filter((p) => p.connected).length;
 
   return (
     <section id="printers" className="section">
@@ -17,18 +16,12 @@ export function PrinterGrid() {
           <span className="section-index mono">[ 01 ]</span>
           <span className="section-title">Printers</span>
         </div>
-        <span className="section-meta">
-          {status === "loading"
-            ? "loading"
-            : online
-              ? `${connectedCount} live`
-              : "offline"}
-        </span>
+        <span className="section-meta">{status === "loading" ? "loading" : ""}</span>
       </div>
 
       {status === "loading" ? (
         <div className="center-note" aria-busy="true">
-          Loading live printer status from the MakerLAB station…
+          Loading printer status…
         </div>
       ) : online ? (
         <div className="grid">
@@ -42,8 +35,7 @@ export function PrinterGrid() {
         </div>
       ) : (
         <div className="center-note">
-          The station is not reachable right now. Printer status will appear here
-          once the dedicated laptop is online.
+          Printer status is unavailable right now. Try again in a few minutes.
         </div>
       )}
     </section>

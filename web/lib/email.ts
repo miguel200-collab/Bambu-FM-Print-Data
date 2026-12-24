@@ -37,19 +37,19 @@ export function buildLabelEmail({ filename, printerName, link }: LabelEmailInput
     `File: ${filename}`,
     `Printer: ${printerName}`,
     "",
-    "Tell us how it turned out (it takes ten seconds):",
+    "Tell us how it turned out:",
     link,
     "",
     FAILURE_DEFINITION,
     "",
-    "The link works for 14 days. You are receiving this single email because you agreed to it when you submitted your file.",
+    "The link works for 14 days.",
   ].join("\n");
 
   const html = `<p>Your print has finished.</p>
 <p><strong>File:</strong> ${escapeHtml(filename)}<br><strong>Printer:</strong> ${escapeHtml(printerName)}</p>
-<p><a href="${escapeHtml(link)}">Tell us how it turned out</a> (ten seconds).</p>
+<p><a href="${escapeHtml(link)}">Tell us how it turned out</a>.</p>
 <p>${escapeHtml(FAILURE_DEFINITION)}</p>
-<p style="color:#666;font-size:12px">The link works for 14 days. You are receiving this single email because you agreed to it when you submitted your file.</p>`;
+<p style="color:#666;font-size:12px">The link works for 14 days.</p>`;
   return { subject, text, html };
 }
 
@@ -62,7 +62,7 @@ export interface SendInput extends EmailContent {
 export function buildPersonalPrintLinkEmail({ link, days }: { link: string; days: number }): EmailContent {
   const subject = "Your MakerLAB print history link";
   const text = [
-    "Here is your personal link to view, label, and download your recent MakerLAB prints.",
+    "Here's your link to your recent MakerLAB prints.",
     "",
     link,
     "",
@@ -71,7 +71,7 @@ export function buildPersonalPrintLinkEmail({ link, days }: { link: string; days
     "If you did not request this, you can ignore this email.",
   ].join("\n");
 
-  const html = `<p>Here is your personal link to view, label, and download your recent MakerLAB prints.</p>
+  const html = `<p>Here&apos;s your link to your recent MakerLAB prints.</p>
 <p><a href="${escapeHtml(link)}">Open my prints</a></p>
 <p style="color:#666;font-size:12px">The link works for ${days} day${days === 1 ? "" : "s"}. You can request a new one from the site at any time.</p>
 <p style="color:#666;font-size:12px">If you did not request this, you can ignore this email.</p>`;

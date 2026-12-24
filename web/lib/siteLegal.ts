@@ -54,7 +54,7 @@ export const DEFAULT_SITE_LEGAL: SiteLegalConfig = {
   showUploadResearchNotice: true,
   legalLastUpdated: "December 23, 2026",
   studentIdLabel: "NetID",
-  studentIdFieldHint: "Your Cornell NetID — used as your inbox folder name.",
+  studentIdFieldHint: "Your Cornell NetID.",
   printFinishedEmailDomain: "cornell.edu",
   documentTitle: "MakerLAB // Cornell Tech — Bambu Farm",
   documentDescription:
@@ -62,10 +62,9 @@ export const DEFAULT_SITE_LEGAL: SiteLegalConfig = {
   notFoundTitle: "Page not found — MakerLAB // Cornell Tech — Bambu Farm",
   labelPageTitle: "Label my print — MakerLAB // Cornell Tech",
   labelPageDescription: "Tell the MakerLAB how your print turned out.",
-  homeHeroBlurb:
-    "Live status from the MakerLAB Bambu fleet. Submit a sliced print from home and pick it up from the lab's upload inbox on the dedicated laptop.",
+  homeHeroBlurb: "Live printer status. Submit a sliced print from anywhere.",
   aboutBlurb:
-    "This dashboard is a custom monitor for the Cornell Tech MakerLAB Bambu fleet. It is separate from the official Bambu Farm Manager app that runs on the same laptop. Printer telemetry is read over MQTT; uploads flow through Vercel Blob to the lab's inbox.",
+    "Live status for the Cornell Tech MakerLAB Bambu printers.",
   blobHostingProviderName: "Vercel",
   backupSyncProviderNames: "OneDrive, Google Drive, or similar cloud sync",
   optionalEmailProviderName: "Resend",
@@ -183,10 +182,8 @@ export function invalidStudentIdMessage(config: SiteLegalConfig): string {
 
 /** Neutral copy for POST /api/request-personal-link (also used as a client fallback). */
 export function buildRequestLinkNeutralMessage(config: SiteLegalConfig): string {
-  const local = config.studentIdLabel.toLowerCase();
   return (
-    `If that ${config.studentIdLabel} has prints in our system, we sent a sign-in link to your ` +
-    `${local}@${config.printFinishedEmailDomain} address when email delivery is configured. ` +
-    `Check your inbox and spam folder. You can request a new link at any time.`
+    `If that ${config.studentIdLabel} has prints, we sent a link to its ` +
+    `${config.printFinishedEmailDomain} address. Check spam too.`
   );
 }

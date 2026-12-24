@@ -35,12 +35,12 @@ export default function MyPrintsPage({
   if (!enabled) {
     problem = "Personal print links are not enabled on this site yet.";
   } else if (!t) {
-    problem = "Use the link from your email, or request a new one below.";
+    problem = "Open the link from your email, or request a new one.";
   } else if (!verified.ok) {
     problem =
       verified.reason === "expired"
-        ? "This link has expired. Request a new one below."
-        : "This link is not valid. Request a new one below.";
+        ? "This link has expired."
+        : "This link is not valid.";
   }
 
   return (
@@ -53,8 +53,7 @@ export default function MyPrintsPage({
             <span className="plus">+</span>MY <span className="dim">{"// PRINTS"}</span>
           </h1>
           <p className="hero-sub">
-            Your private print history for the last two weeks. Label outcomes and download your
-            archived files while the lab station is online.
+            Your prints from the last 14 days.
           </p>
         </section>
 

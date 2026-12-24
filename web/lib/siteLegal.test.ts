@@ -35,7 +35,7 @@ const EXAMPLE_LAB_CONFIG: SiteLegalConfig = {
   showUploadResearchNotice: true,
   legalLastUpdated: "January 1, 2026",
   studentIdLabel: "campus ID",
-  studentIdFieldHint: "Your campus ID — used as your inbox folder name.",
+  studentIdFieldHint: "Your campus ID.",
   printFinishedEmailDomain: "example.edu",
   documentTitle: "Fab Lab — Example U Bambu Farm",
   documentDescription: "Printer status for Example University Fab Lab.",

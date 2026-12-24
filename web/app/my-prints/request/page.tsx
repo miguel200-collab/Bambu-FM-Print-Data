@@ -28,8 +28,7 @@ export default function RequestPersonalLinkPage() {
             <span className="plus">+</span>MY <span className="dim">{"// PRINTS"}</span>
           </h1>
           <p className="hero-sub">
-            Get a private link to see your recent prints, label how they turned out, and download
-            your own files from the lab station.
+            Get a private link to your recent prints.
           </p>
         </section>
 

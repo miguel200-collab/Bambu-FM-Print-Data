@@ -57,12 +57,11 @@ export function RequestPersonalLink({
             autoComplete="username"
           />
           <span className="hint">
-            We email a private link to{" "}
+            We&apos;ll email a private link to{" "}
             <span className="mono">
               {sampleLocal}@{emailDomain}
             </span>
-            . Typing a {studentIdLabel} here never shows print history — only the emailed link
-            does.
+            .
           </span>
         </div>
         <button className="btn" type="submit" disabled={loading || !netid.trim()}>
