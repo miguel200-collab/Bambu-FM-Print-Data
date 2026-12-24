@@ -62,7 +62,17 @@ describe("outcomes", () => {
   });
 });
 
+const cancelReasonFixture = JSON.parse(
+  readFileSync(new URL("../../tests/fixtures/cancel_reasons.json", import.meta.url), "utf-8"),
+) as { code: string; label: string }[];
+
 describe("cancel reasons", () => {
+  it("matches the shared station fixture", () => {
+    expect(CANCEL_REASONS.map((reason) => ({ code: reason.code, label: reason.label }))).toEqual(
+      cancelReasonFixture,
+    );
+  });
+
   it("exposes the eight student-facing choices as stable machine codes", () => {
     expect(CANCEL_REASONS.map((reason) => reason.label)).toEqual([
       "spaghetti/detached",

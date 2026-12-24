@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 import database as db
 from station import api_server
+from station.cancel_reasons import CANCEL_REASONS
 from tests.conftest import make_job
 
 SECRET = "s3cret-key"
@@ -112,12 +115,70 @@ def test_unknown_reason_is_rejected_and_writes_nothing(tmp_db):
     assert row["cancel_reason"] is None
 
 
-def test_failed_without_reason_is_rejected(tmp_db):
+def test_legacy_failed_label_without_reason_saves_null_reason(tmp_db):
     token = seed_owned_job(tmp_db)
     client = make_client()
+    omitted = {
+        "job_id": "job-1",
+        "outcome": "failed",
+        "source": "web",
+        "netid": "ab123",
+        "label_token": token,
+    }
+    response = client.post("/api/label-webhook", json=omitted, headers=KEY)
+    assert response.status_code == 200
+    row = db.get_job("job-1")
+    assert row["user_label"] == 1
+    assert row["cancel_reason"] is None
+    assert row["cancel_reason_text"] is None
+
     response = label(client, token, cancel_reason=None)
-    assert response.status_code in (400, 422)
-    assert db.get_job("job-1")["user_label"] is None
+    assert response.status_code == 200
+    row = db.get_job("job-1")
+    assert row["user_label"] == 1
+    assert row["cancel_reason"] is None
+    assert row["cancel_reason_text"] is None
+
+
+def test_empty_string_reason_is_rejected(tmp_db):
+    token = seed_owned_job(tmp_db)
+    client = make_client()
+    for reason in ("", "   "):
+        response = label(client, token, cancel_reason=reason)
+        assert response.status_code in (400, 422), reason
+        assert db.get_job("job-1")["user_label"] is None
+
+
+def test_note_of_exactly_200_characters_is_accepted(tmp_db):
+    token = seed_owned_job(tmp_db)
+    client = make_client()
+    note = "n" * NOTE_MAX
+    response = label(client, token, cancel_reason="other", cancel_reason_text=f"  {note}  ")
+    assert response.status_code == 200
+    row = db.get_job("job-1")
+    assert row["cancel_reason"] == "other"
+    assert row["cancel_reason_text"] == note
+
+
+def test_note_with_non_other_reason_is_stored_as_null(tmp_db):
+    token = seed_owned_job(tmp_db)
+    client = make_client()
+    response = label(
+        client, token,
+        cancel_reason="warping",
+        cancel_reason_text="should not be stored",
+    )
+    assert response.status_code == 200
+    row = db.get_job("job-1")
+    assert row["cancel_reason"] == "warping"
+    assert row["cancel_reason_text"] is None
+
+
+def test_station_reason_list_matches_shared_fixture():
+    fixture = json.loads(
+        (Path(__file__).parent / "fixtures" / "cancel_reasons.json").read_text(encoding="utf-8")
+    )
+    assert [{"code": code, "label": label} for code, label in CANCEL_REASONS] == fixture
 
 
 def test_other_without_text_is_rejected(tmp_db):

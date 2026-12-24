@@ -93,6 +93,7 @@ export function LabelByLink({ token, filename, printer }: Props) {
           </div>
           {picking && (
             <CancelReasonPicker
+              groupId="cancel-reason-email-link"
               selected={picked}
               note={note}
               disabled={saving}

@@ -237,6 +237,7 @@ export function PersonalPrints({ token }: { token: string }) {
                 </div>
                 {showPicker && (
                   <CancelReasonPicker
+                    groupId={`cancel-reason-${p.job_id}`}
                     selected={
                       picking === p.job_id
                         ? picked

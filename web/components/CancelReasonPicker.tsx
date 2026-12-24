@@ -9,6 +9,7 @@ import {
 } from "@/lib/labeling";
 
 interface Props {
+  groupId: string;
   selected: CancelReason | null;
   note: string;
   disabled: boolean;
@@ -18,6 +19,7 @@ interface Props {
 }
 
 export function CancelReasonPicker({
+  groupId,
   selected,
   note,
   disabled,
@@ -25,11 +27,15 @@ export function CancelReasonPicker({
   onNoteChange,
   onSaveOther,
 }: Props) {
+  const headingId = `${groupId}-heading`;
+  const noteId = `${groupId}-note`;
   const noteReady = note.trim().length > 0 && note.trim().length <= CANCEL_REASON_NOTE_MAX;
 
   return (
-    <div className="cancel-reason">
-      <div className="cancel-reason-label">Why did it fail?</div>
+    <div className="cancel-reason" role="radiogroup" aria-labelledby={headingId}>
+      <div id={headingId} className="cancel-reason-label">
+        Why did it fail?
+      </div>
       <div className="cancel-reason-choices">
         {CANCEL_REASONS.map((reason) => (
           <Button
@@ -37,7 +43,8 @@ export function CancelReasonPicker({
             variant={selected === reason.code ? "default" : "ghost"}
             size="sm"
             disabled={disabled}
-            aria-pressed={selected === reason.code}
+            role="radio"
+            aria-checked={selected === reason.code}
             onClick={() => onPick(reason.code)}
           >
             {reason.label}
@@ -46,9 +53,9 @@ export function CancelReasonPicker({
       </div>
       {selected === "other" && (
         <div className="field cancel-reason-other">
-          <label htmlFor="cancel-reason-note">Short note (required)</label>
+          <label htmlFor={noteId}>Short note (required)</label>
           <Input
-            id="cancel-reason-note"
+            id={noteId}
             type="text"
             maxLength={CANCEL_REASON_NOTE_MAX}
             value={note}

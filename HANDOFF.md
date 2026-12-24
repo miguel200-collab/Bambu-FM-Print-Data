@@ -6,13 +6,13 @@ Cancel-reason picker for spring failure research. A failed label now stores a st
 
 `/label`, the email-link label view, and My prints show one-tap reasons after the student taps Print failed: spaghetti/detached, warping, adhesion, clog/under-extrusion, layer shift, wrong settings/file, user changed mind, other. Other requires a short note. A succeeded label stays one tap and clears any saved reason.
 
-The station stores `print_jobs.cancel_reason` as a machine code (`spaghetti_detached`, `warping`, `adhesion`, `clog_under_extrusion`, `layer_shift`, `wrong_settings_file`, `user_changed_mind`, `other`) and `print_jobs.cancel_reason_text` only for `other`. `POST /api/label-webhook` rejects an unknown code, a failed label with no reason, `other` with an empty note, and a note longer than 200 characters after strip. Ambiguous match still returns 409 and writes nothing, including no reason. Empty `webhook_secret` still returns 503.
+The station stores `print_jobs.cancel_reason` as a machine code (`spaghetti_detached`, `warping`, `adhesion`, `clog_under_extrusion`, `layer_shift`, `wrong_settings_file`, `user_changed_mind`, `other`) and `print_jobs.cancel_reason_text` only for `other`. `POST /api/label-webhook` still accepts a failed label with no `cancel_reason` field, or with a null one, and stores both reason columns as NULL. That keeps the currently deployed site working after the station restarts and before Vercel ships the picker. An empty-string reason is rejected. The station also rejects an unknown code, `other` with an empty note, and a note longer than 200 characters after strip. The new site still requires a reason before it saves a failed label. Ambiguous match still returns 409 and writes nothing, including no reason. Empty `webhook_secret` still returns 503.
 
 Listing endpoints return the saved reason so a later visit can show it. The later blind-audit label can store the same two fields on its own row.
 
 Migration: `init_db` adds `cancel_reason` and `cancel_reason_text` with `ALTER TABLE ... ADD COLUMN` when they are missing. Additive and rerunnable. Existing rows stay unchanged; old jobs keep NULL in the new columns.
 
-Restart MakerLabStation after pull so `init_db` runs. Redeploy the Vercel site so the picker ships. No port, inbox path, config key, or new env var.
+Restart MakerLabStation after pull so `init_db` runs. Redeploy the Vercel site after the station is up. Station-first is safe because a failed label from the old site, with no `cancel_reason`, still returns 200 and stores NULL. No port, inbox path, config key, or new env var.
 
 ## Earlier handoff notes
 
@@ -129,4 +129,4 @@ For the G-code research archive on this branch: pull, restart MakerLabStation in
 
 For job-end actuals: after a test print finishes, fails, or is canceled, the `print_jobs` row shows `progress_pct_at_end`, `actual_printer_serial`, and `actual_filament_type`. `sliced_filament_type` still matches the slicer setting in the uploaded file, and `declared_printer_serial` still matches the upload target or the printer the file was pushed to.
 
-For the cancel-reason picker: after station restart and Vercel redeploy, label a canceled or failed test print as failed, tap a reason, and confirm `print_jobs.cancel_reason` holds the machine code. Open the same print again and confirm the saved reason is shown. An ambiguous match still returns 409 and writes nothing.
+For the cancel-reason picker: restart the station first, then redeploy Vercel. Between those two steps, the old site can still save a failed label with no reason. After Vercel redeploy, label a canceled or failed test print as failed, tap a reason, and confirm `print_jobs.cancel_reason` holds the machine code. Open the same print again and confirm the saved reason is shown. An ambiguous match still returns 409 and writes nothing.

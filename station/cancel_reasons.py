@@ -50,6 +50,11 @@ def parse_cancel_reason(
     if outcome != "failed":
         raise CancelReasonError("invalid outcome")
 
+    # Legacy path: the deployed site posts failed with no cancel_reason.
+    # Accept that until Vercel ships the picker, because the station restarts first.
+    if reason is None:
+        return None, None
+
     if not isinstance(reason, str) or reason not in ALLOWED_CANCEL_REASONS:
         raise CancelReasonError("invalid cancel reason")
 

@@ -268,6 +268,7 @@ export function LabelPrints({ personalLinksEnabled = false }: { personalLinksEna
                 </div>
                 {showPicker && (
                   <CancelReasonPicker
+                    groupId={`cancel-reason-${p.job_id}`}
                     selected={
                       picking === p.job_id
                         ? picked
