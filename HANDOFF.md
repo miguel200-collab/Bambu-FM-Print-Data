@@ -1,18 +1,20 @@
 # Handoff
 
-Visual redesign of the public MakerLAB Bambu print-farm site (`web/`). Branch from `main` at `d0659cd`. Do not merge from this note, and do not deploy or publish. Vercel is deployed manually on Jan 3.
+Audit fixes for M6, M7, L3, and L4, plus regression tests for M2 and M5. Branch from `main` at `74a710a`. Do not merge from this note, and do not deploy or publish. Vercel is deployed manually on Jan 3.
 
 ## What changed
 
-The Cornell red / white / grey (and dark) palette is unchanged. CSS variables are the same tokens, with muted text darkened slightly for contrast.
+M2 and M5 were already in the tree at `74a710a`. This branch adds tests that lock those behaviors. Same-name re-uploads keep both inbox files when the bytes differ, store `archive_path` on the upload row, and reuse the file when the SHA-256 matches. `init_db` adds `uploads.archive_path` with an additive migration. `database._connect()` closes the SQLite handle after success and after error.
 
-Printer cards now show real model photos instead of the old SVG illustrations. `lib/printerImages.ts` maps X1C, P1S, A1, H2S, and X2D. Unknown names still fall back to the X1C photo. Photos have transparent backgrounds and alt text that names the model.
+`POST /api/label-webhook` returns HTTP 409 and writes no label when the upload match is ambiguous.
 
-Layout stays mobile-first. The top nav is visible on small screens. Cards use a tighter type scale, photo wells, and equal height in each row. Loading, offline, and missing-link states use the existing copy. Buttons keep hover, press, and focus styles. Dark theme focus rings use a light outline. Sections and cards slide in slightly on scroll. `prefers-reduced-motion` turns those transitions off.
+`POST /api/upload` parses JSON inside the try block and returns HTTP 400 for a malformed or empty body.
 
-Student copy is unchanged. Upload still tells students to start the print themselves from the station laptop in Bambu Farm Manager.
+`main.py` no longer writes `debug_pythonw.ndjson`. Uncaught exceptions still go to `makerlab.log`. Shutdown sets `should_exit` on the uvicorn server.
 
-Routes `/`, `/label`, `/my-prints`, `/privacy`, and `/terms` are unchanged. Footer legal links and `SITE_*` strings still come from `lib/siteLegal.ts`.
+L6 already had a 4 second abort on `fetchPrinters` at `74a710a`. This branch leaves that timeout unchanged.
+
+Student upload copy and the upload form are unchanged.
 
 ## Stack
 
@@ -42,6 +44,15 @@ The X1C CDN file was already a transparent product cutout. Backgrounds on the st
 
 ## Checks
 
+From the repo root:
+
+```bash
+python -m pip install -r requirements-dev.txt
+ruff check .
+mypy
+pytest
+```
+
 From `web/`:
 
 ```bash
@@ -54,19 +65,10 @@ npm run build
 
 `next lint` still warns about `<img>` on `PrinterCard`. That warning is expected.
 
-Python checks from the repo root are unchanged:
-
-```bash
-python -m pip install -r requirements-dev.txt
-ruff check .
-mypy
-pytest
-```
-
 ## Local preview
 
 Point `STATION_API_URL` at the station API. For screenshots in this branch, a local mock on `127.0.0.1:18080` served printer names only (no serials or IPs). `web/.env.local` is gitignored.
 
 ## Deploy
 
-Do not deploy this branch to Vercel until the manual Jan 3 release. Ports, filesystem paths, config keys, and startup entry points are unchanged.
+Do not deploy this branch until the manual Jan 3 release. Restart the station process after pulling so `init_db` runs. No config key, port, or path changes. No Vercel env changes. After station restart, a unique-match label saves, and an ambiguous match returns 409 with nothing written.

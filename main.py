@@ -19,11 +19,9 @@ Mock mode (offline testing, no printers required):
 """
 
 import argparse
-import atexit
 import json
 import logging
 import logging.handlers
-import os
 import queue
 import signal
 import sys
@@ -53,72 +51,6 @@ _MOCK_DB_PATH = _BASE_DIR / "print_dataset_mock.db"
 _HEARTBEAT_S = 5 * 60
 
 
-#region agent log
-# Temporary diagnostic instrumentation for the "pythonw exits silently" bug.
-# Writes NDJSON next to the code so it is readable on the Windows laptop, AND
-# mirrors tracebacks into makerlab.log (which works fine under pythonw).
-# Safe to delete once the root cause is fixed and verified.
-_DEBUG_LOG_PATH = _BASE_DIR / "debug_pythonw.ndjson"
-
-
-def _dbg(location: str, message: str, data: Optional[dict] = None,
-         hypothesis: str = "H1") -> None:
-    """Append one NDJSON record. NEVER raises (it runs inside the daemon)."""
-    try:
-        record = {
-            "id": f"log_{int(time.time() * 1000)}_{os.getpid()}",
-            "timestamp": int(time.time() * 1000),
-            "sessionId": "cd91a8",
-            "runId": "pythonw-diag",
-            "location": location,
-            "message": message,
-            "data": data or {},
-            "hypothesisId": hypothesis,
-        }
-        with open(_DEBUG_LOG_PATH, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record) + "\n")
-    except Exception:
-        pass
-
-
-def _install_debug_hooks() -> None:
-    """Capture the tracebacks pythonw would otherwise swallow."""
-    def _hook(exc_type, exc, tb) -> None:
-        text = "".join(traceback.format_exception(exc_type, exc, tb))
-        _dbg("excepthook", "uncaught exception", {
-            "type": getattr(exc_type, "__name__", str(exc_type)),
-            "repr": repr(exc)[:500],
-            "stdout_none": sys.stdout is None,
-            "stderr_none": sys.stderr is None,
-        }, "H1")
-        try:
-            logging.getLogger("main").error("UNCAUGHT EXCEPTION\n%s", text)
-        except Exception:
-            pass
-
-    sys.excepthook = _hook
-
-    if hasattr(threading, "excepthook"):
-        def _thread_hook(args) -> None:
-            text = "".join(traceback.format_exception(
-                args.exc_type, args.exc_value, args.exc_traceback))
-            _dbg("threading.excepthook", "thread exception", {
-                "thread": getattr(args.thread, "name", None),
-            }, "H4")
-            try:
-                logging.getLogger("main").error("UNCAUGHT THREAD EXCEPTION\n%s", text)
-            except Exception:
-                pass
-
-        threading.excepthook = _thread_hook
-
-    atexit.register(lambda: _dbg("atexit", "process exiting", {
-        "stdout_none": sys.stdout is None,
-        "stderr_none": sys.stderr is None,
-    }, "H4"))
-#endregion
-
-
 # ---------------------------------------------------------------------------
 # Logging
 # ---------------------------------------------------------------------------
@@ -134,6 +66,30 @@ def _setup_logging() -> None:
         format=fmt,
         handlers=[file_handler, console_handler],
     )
+
+
+def _install_exception_logging() -> None:
+    """Write uncaught exceptions to makerlab.log. pythonw has no console."""
+
+    def _hook(exc_type, exc, tb) -> None:
+        text = "".join(traceback.format_exception(exc_type, exc, tb))
+        try:
+            logging.getLogger("main").error("UNCAUGHT EXCEPTION\n%s", text)
+        except Exception:
+            pass
+
+    sys.excepthook = _hook
+
+    if hasattr(threading, "excepthook"):
+        def _thread_hook(args) -> None:
+            text = "".join(traceback.format_exception(
+                args.exc_type, args.exc_value, args.exc_traceback))
+            try:
+                logging.getLogger("main").error("UNCAUGHT THREAD EXCEPTION\n%s", text)
+            except Exception:
+                pass
+
+        threading.excepthook = _thread_hook
 
 
 # ---------------------------------------------------------------------------
@@ -210,10 +166,6 @@ def _start_station_services(
             )
             watcher.start()
             services.append(watcher)
-            #region agent log
-            _dbg("services.watcher_started", "FileWatcher.start() returned",
-                 {"services": len(services)}, "H2")
-            #endregion
     else:
         log.info("No 'web.blob_token' in config.json — file watcher disabled.")
 
@@ -228,15 +180,6 @@ def _start_station_services(
         log.warning("Station API server unavailable (missing dependency): %s", exc)
         return services
 
-    #region agent log
-    _dbg("services.uvicorn_imported", "uvicorn + create_app imported", {
-        "uvicorn_version": getattr(uvicorn, "__version__", None),
-        "uvicorn_file": getattr(uvicorn, "__file__", None),
-        "stdout_none": sys.stdout is None,
-        "stderr_none": sys.stderr is None,
-    }, "H1")
-    #endregion
-
     try:
         app = create_app(
             get_monitors,
@@ -246,27 +189,11 @@ def _start_station_services(
             inbox_dir=Path(web_cfg["inbox_dir"]) if web_cfg.get("inbox_dir") else None,
             download_token_ttl_s=int(web_cfg.get("download_token_ttl_s", 300) or 300),
         )
-        #region agent log
-        _dbg("services.app_created", "create_app() returned", {"api_host": api_host,
-             "api_port": api_port}, "H2")
-        #endregion
         config = uvicorn.Config(app, host=api_host, port=api_port, log_level="info")
         server = uvicorn.Server(config)
-    except BaseException as exc:  # instrumented: log, then preserve old behaviour
-        #region agent log
-        _dbg("services.api_build_failed", "station API construction raised", {
-            "exc_type": type(exc).__name__,
-            "exc": str(exc)[:400],
-            "stdout_none": sys.stdout is None,
-            "stderr_none": sys.stderr is None,
-        }, "H1")
-        #endregion
+    except BaseException:
         log.exception("Station API construction failed (this would kill pythonw silently)")
         raise
-
-    #region agent log
-    _dbg("services.server_created", "uvicorn.Server created", {}, "H1")
-    #endregion
 
     def _serve() -> None:
         try:
@@ -277,10 +204,6 @@ def _start_station_services(
     threading.Thread(target=_serve, name="station-api", daemon=True).start()
     log.info("Station API listening on http://%s:%d (use a tunnel to expose it)", api_host, api_port)
     services.append(server)
-    #region agent log
-    _dbg("services.done", "station services fully started",
-         {"services": len(services)}, "H2")
-    #endregion
     return services
 
 
@@ -388,6 +311,24 @@ def _run_event_loop(
 # Shutdown
 # ---------------------------------------------------------------------------
 
+def _stop_service(svc: object) -> None:
+    stop = getattr(svc, "stop", None)
+    if callable(stop):
+        stop()
+        return
+    if hasattr(svc, "should_exit"):
+        svc.should_exit = True
+
+
+def _shutdown_services(services: list) -> None:
+    log = logging.getLogger("main")
+    for svc in services:
+        try:
+            _stop_service(svc)
+        except Exception as exc:  # pragma: no cover
+            log.warning("Error stopping service: %s", exc)
+
+
 def _install_signal_handlers(stop_event: threading.Event) -> None:
     """
     Make Ctrl+C / termination request a clean stop, however the process started.
@@ -432,16 +373,7 @@ def main() -> None:
     args = parser.parse_args()
 
     _setup_logging()
-    #region agent log
-    _install_debug_hooks()
-    _dbg("main.enter", "daemon starting", {
-        "stdout_none": sys.stdout is None,
-        "stderr_none": sys.stderr is None,
-        "executable": sys.executable,
-        "argv": sys.argv,
-        "mock": bool(args.mock),
-    }, "H1")
-    #endregion
+    _install_exception_logging()
     log = logging.getLogger("main")
     log.info("=== MakerLAB Data Engine starting ===")
 
@@ -483,18 +415,11 @@ def main() -> None:
     # Start the optional station services (FastAPI status/camera/label server +
     # the Vercel Blob file watcher). No-ops if the "web" section is absent.
     services = _start_station_services(monitors, full_config)
-    #region agent log
-    _dbg("main.services_done", "_start_station_services returned",
-         {"services": len(services)}, "H2")
-    #endregion
 
     stop_event = threading.Event()
     _install_signal_handlers(stop_event)
 
     log.info("Daemon running (headless). Waiting for print events …")
-    #region agent log
-    _dbg("main.event_loop_enter", "entering main event loop", {}, "H4")
-    #endregion
     try:
         _run_event_loop(
             event_queue,
@@ -513,13 +438,7 @@ def main() -> None:
         stop_event.set()
         for monitor in monitors:
             monitor.stop()
-        for svc in services:
-            stop = getattr(svc, "stop", None)
-            if callable(stop):
-                try:
-                    stop()
-                except Exception as exc:  # pragma: no cover
-                    log.warning("Error stopping service: %s", exc)
+        _shutdown_services(services)
         log.info("=== MakerLAB Data Engine stopped ===")
 
 

@@ -13,7 +13,7 @@
 // it the next time it boots. A failed notify never fails the student's upload.
 
 import { NextResponse } from "next/server";
-import { handleUpload } from "@vercel/blob/client";
+import { handleUpload, type HandleUploadBody } from "@vercel/blob/client";
 import { EXPORT_HINT, isAllowedFilename, parsePathname } from "@/lib/blob";
 import {
   isUploadLabelToken,
@@ -64,7 +64,12 @@ async function notifyStation(
 }
 
 export async function POST(req: Request) {
-  const body = await req.json();
+  let body: HandleUploadBody;
+  try {
+    body = (await req.json()) as HandleUploadBody;
+  } catch {
+    return NextResponse.json({ error: "Invalid request." }, { status: 400 });
+  }
   let issuedLabelToken: string | null = null;
 
   try {

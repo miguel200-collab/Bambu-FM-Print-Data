@@ -45,6 +45,56 @@ def test_init_db_is_idempotent(tmp_db):
     assert {"label_source", "era", "print_error", "user_label"} <= cols
 
 
+def _sqlite_is_open(conn: sqlite3.Connection) -> bool:
+    try:
+        conn.execute("SELECT 1")
+    except sqlite3.ProgrammingError:
+        return False
+    return True
+
+
+def test_connect_closes_after_successful_use(tmp_db, monkeypatch):
+    opened: list[sqlite3.Connection] = []
+    real_connect = sqlite3.connect
+
+    def tracking_connect(*args, **kwargs):
+        conn = real_connect(*args, **kwargs)
+        opened.append(conn)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", tracking_connect)
+    db.get_job("missing")
+    db.create_job(
+        job_id="close-ok",
+        printer_serial="S",
+        printer_ip="10.0.0.1",
+        start_time="2026-10-01T10:00:00+00:00",
+        subtask_name="part",
+    )
+    assert opened
+    assert all(not _sqlite_is_open(conn) for conn in opened)
+
+
+def test_connect_closes_after_error(tmp_db, monkeypatch):
+    opened: list[sqlite3.Connection] = []
+    real_connect = sqlite3.connect
+
+    def tracking_connect(*args, **kwargs):
+        conn = real_connect(*args, **kwargs)
+        opened.append(conn)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", tracking_connect)
+    try:
+        with db._connect() as conn:
+            conn.execute("SELECT 1")
+            raise RuntimeError("boom")
+    except RuntimeError:
+        pass
+    assert opened
+    assert all(not _sqlite_is_open(conn) for conn in opened)
+
+
 def _make_old_db(path):
     """The Jun-2026 production schema: no era, no label_source, no uploads.era."""
     conn = sqlite3.connect(path)

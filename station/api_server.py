@@ -51,7 +51,7 @@ from station.archive_download import (
 from station.blob_urls import validate_blob_https_url
 from station.camera import fetch_snapshot
 from station.label_tokens import is_upload_label_token
-from station.matching import normalize_netid, parse_ts, public_job_display_name
+from station.matching import AMBIGUOUS, normalize_netid, parse_ts, public_job_display_name
 from station.public_api import public_printer_snapshot
 
 log = logging.getLogger(__name__)
@@ -330,6 +330,8 @@ def create_app(
             )
 
         match = db.find_upload_for_job(job["subtask_name"], job["start_time"])
+        if match.confidence == AMBIGUOUS:
+            raise HTTPException(status_code=409, detail="that print matches more than one submission")
         if payload.source == "web":
             token = (payload.label_token or "").strip()
             if not token:

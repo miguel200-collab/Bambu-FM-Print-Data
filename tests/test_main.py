@@ -124,3 +124,48 @@ def test_station_services_are_skipped_without_a_web_section():
     # No web config -> nothing started (and in particular no open HTTP port).
     assert main._start_station_services([], {}) == []
     assert main._start_station_services([], {"printers": []}) == []
+
+
+def test_stop_service_sets_should_exit_when_stop_is_missing():
+    class UvicornLike:
+        should_exit = False
+
+    server = UvicornLike()
+    main._stop_service(server)
+    assert server.should_exit is True
+
+
+def test_stop_service_calls_stop_when_present():
+    stopped = []
+
+    class WatcherLike:
+        def stop(self):
+            stopped.append(True)
+
+    main._stop_service(WatcherLike())
+    assert stopped == [True]
+
+
+def test_shutdown_loop_sets_should_exit_on_uvicorn_like_server():
+    class UvicornLike:
+        should_exit = False
+
+    server = UvicornLike()
+    assert not hasattr(server, "stop")
+    main._shutdown_services([server])
+    assert server.should_exit is True
+
+
+def test_uncaught_exception_is_logged_without_debug_file(caplog, monkeypatch):
+    previous = sys.excepthook
+    monkeypatch.setattr(sys, "excepthook", previous)
+    main._install_exception_logging()
+    try:
+        raise RuntimeError("pythonw boom")
+    except RuntimeError:
+        exc_type, exc, tb = sys.exc_info()
+    with caplog.at_level("ERROR", logger="main"):
+        sys.excepthook(exc_type, exc, tb)
+    assert "UNCAUGHT EXCEPTION" in caplog.text
+    assert "pythonw boom" in caplog.text
+    assert not (REPO / "debug_pythonw.ndjson").exists()
