@@ -87,11 +87,16 @@ def fully_processed(pathname):
     in between would race, so wait for the LAST step: features recorded.
     """
     url_key = f"url:{blob_url_for(pathname)}"
-    return any(
-        u["blob_key"] == url_key and u["upload_status"] == "done"
-        and u["blob_deleted"] is not None and u["file_sha256"]
-        for u in db.list_recent_uploads(100)
-    )
+    for upload in db.list_recent_uploads(100):
+        if (
+            upload["blob_key"] == url_key
+            and upload["upload_status"] == "done"
+            and upload["blob_deleted"] is not None
+            and upload["file_sha256"]
+            and db.get_file_features(upload["file_sha256"]) is not None
+        ):
+            return True
+    return False
 
 
 def run_print(system, subtask, final="FINISH"):
