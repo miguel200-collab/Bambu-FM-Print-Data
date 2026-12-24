@@ -50,6 +50,7 @@ from station.archive_download import (
 )
 from station.blob_urls import validate_blob_https_url
 from station.camera import fetch_snapshot
+from station.cancel_reasons import CancelReasonError, parse_cancel_reason
 from station.label_tokens import is_upload_label_token
 from station.matching import AMBIGUOUS, normalize_netid, parse_ts, public_job_display_name
 from station.public_api import public_printer_snapshot
@@ -104,6 +105,8 @@ class LabelPayload(BaseModel):
     # skip label_token.
     netid: Optional[str] = None
     label_token: Optional[str] = None
+    cancel_reason: Optional[str] = None
+    cancel_reason_text: Optional[str] = None
 
 
 class UploaderPrintsPayload(BaseModel):
@@ -218,6 +221,8 @@ def create_app(
                 "end_time": p["end_time"],
                 "user_label": p["user_label"],
                 "label_source": p["label_source"],
+                "cancel_reason": p.get("cancel_reason"),
+                "cancel_reason_text": p.get("cancel_reason_text"),
                 "match_confidence": p["match_confidence"],
                 "downloadable": archived,
             })
@@ -354,10 +359,31 @@ def create_app(
         elif match.upload is None:
             raise HTTPException(status_code=404, detail="no submission matches that print")
 
+        try:
+            cancel_reason, cancel_reason_text = parse_cancel_reason(
+                payload.outcome, payload.cancel_reason, payload.cancel_reason_text,
+            )
+        except CancelReasonError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
         label = 1 if payload.outcome == "failed" else 0
-        if not db.write_label(payload.job_id, label, now().isoformat(), payload.source):
+        if not db.write_label(
+            payload.job_id,
+            label,
+            now().isoformat(),
+            payload.source,
+            cancel_reason=cancel_reason,
+            cancel_reason_text=cancel_reason_text,
+        ):
             raise HTTPException(status_code=404, detail="unknown print")
-        return {"ok": True, "job_id": payload.job_id, "label": label, "source": payload.source}
+        return {
+            "ok": True,
+            "job_id": payload.job_id,
+            "label": label,
+            "source": payload.source,
+            "cancel_reason": cancel_reason,
+            "cancel_reason_text": cancel_reason_text,
+        }
 
     return app
 

@@ -53,9 +53,15 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "Invalid request." }, { status: 400 });
   }
-  const { netid: rawNetid, job_id, outcome, token, label_token: rawLabelToken } = (
-    body ?? {}
-  ) as Record<string, unknown>;
+  const {
+    netid: rawNetid,
+    job_id,
+    outcome,
+    token,
+    label_token: rawLabelToken,
+    cancel_reason,
+    cancel_reason_text,
+  } = (body ?? {}) as Record<string, unknown>;
 
   if (!isOutcome(outcome)) {
     return NextResponse.json({ error: "Invalid outcome." }, { status: 400 });
@@ -76,7 +82,13 @@ export async function POST(req: Request) {
           : "This link is not valid.";
       return NextResponse.json({ error }, { status });
     }
-    return forwardToStation({ job_id: verified.claims.jobId, outcome, source: "email" });
+    return forwardToStation({
+      job_id: verified.claims.jobId,
+      outcome,
+      source: "email",
+      cancel_reason,
+      cancel_reason_text,
+    });
   }
 
   // ---- website ----
@@ -91,5 +103,13 @@ export async function POST(req: Request) {
     );
   }
 
-  return forwardToStation({ job_id, outcome, source: "web", netid, label_token: labelToken });
+  return forwardToStation({
+    job_id,
+    outcome,
+    source: "web",
+    netid,
+    label_token: labelToken,
+    cancel_reason,
+    cancel_reason_text,
+  });
 }

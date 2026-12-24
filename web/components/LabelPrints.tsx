@@ -3,8 +3,13 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { CancelReasonPicker } from "@/components/CancelReasonPicker";
 import {
+  cancelReasonLabel,
+  isCancelReason,
   outcomeFromLabel,
+  parseCancelReasonNote,
+  type CancelReason,
   type MyPrint,
   type MyPrintsResponse,
   type Outcome,
@@ -28,6 +33,9 @@ export function LabelPrints({ personalLinksEnabled = false }: { personalLinksEna
   // Per-job UI state: which job is saving, and any per-row message.
   const [saving, setSaving] = useState<string | null>(null);
   const [rowMsg, setRowMsg] = useState<Record<string, { kind: "ok" | "err"; msg: string }>>({});
+  const [picking, setPicking] = useState<string | null>(null);
+  const [picked, setPicked] = useState<CancelReason | null>(null);
+  const [note, setNote] = useState("");
 
   // Remember the NetID on this device so students don't retype it.
   useEffect(() => {
@@ -83,7 +91,19 @@ export function LabelPrints({ personalLinksEnabled = false }: { personalLinksEna
     }
   }
 
-  async function label(job: MyPrint, outcome: Outcome) {
+  function startFailed(job: MyPrint) {
+    setPicking(job.job_id);
+    setPicked(isCancelReason(job.cancel_reason) ? job.cancel_reason : null);
+    setNote(job.cancel_reason_text ?? "");
+    setRowMsg((m) => ({ ...m, [job.job_id]: { kind: "ok", msg: "" } }));
+  }
+
+  async function label(
+    job: MyPrint,
+    outcome: Outcome,
+    reason?: CancelReason,
+    reasonText?: string,
+  ) {
     const labelToken = labelTokenForPrint(job);
     if (!labelToken) {
       setRowMsg((m) => ({
@@ -92,6 +112,18 @@ export function LabelPrints({ personalLinksEnabled = false }: { personalLinksEna
           kind: "err",
           msg: "This device didn't submit that file. Label it from My prints or the email link.",
         },
+      }));
+      return;
+    }
+    if (outcome === "failed" && !reason) {
+      startFailed(job);
+      return;
+    }
+    const cleanedNote = reason === "other" ? parseCancelReasonNote(reasonText ?? "") : null;
+    if (outcome === "failed" && reason === "other" && !cleanedNote) {
+      setRowMsg((m) => ({
+        ...m,
+        [job.job_id]: { kind: "err", msg: "Add a short note for other." },
       }));
       return;
     }
@@ -106,6 +138,9 @@ export function LabelPrints({ personalLinksEnabled = false }: { personalLinksEna
           job_id: job.job_id,
           outcome,
           label_token: labelToken,
+          ...(outcome === "failed"
+            ? { cancel_reason: reason, cancel_reason_text: cleanedNote }
+            : {}),
         }),
       });
       const data = (await res.json()) as { error?: string; label?: number };
@@ -119,10 +154,17 @@ export function LabelPrints({ personalLinksEnabled = false }: { personalLinksEna
       setPrints((cur) =>
         (cur ?? []).map((p) =>
           p.job_id === job.job_id
-            ? { ...p, user_label: outcome === "failed" ? 1 : 0, label_source: "web" }
+            ? {
+                ...p,
+                user_label: outcome === "failed" ? 1 : 0,
+                label_source: "web",
+                cancel_reason: outcome === "failed" ? reason ?? null : null,
+                cancel_reason_text: outcome === "failed" ? cleanedNote : null,
+              }
             : p,
         ),
       );
+      setPicking(null);
       setRowMsg((m) => ({ ...m, [job.job_id]: { kind: "ok", msg: "Saved. Thank you!" } }));
     } catch {
       setRowMsg((m) => ({
@@ -181,6 +223,8 @@ export function LabelPrints({ personalLinksEnabled = false }: { personalLinksEna
             const current = outcomeFromLabel(p.user_label);
             const msg = rowMsg[p.job_id];
             const canLabel = Boolean(labelTokenForPrint(p));
+            const savedReason = cancelReasonLabel(p.cancel_reason);
+            const showPicker = canLabel && (picking === p.job_id || current === "failed");
             return (
               <li key={p.job_id} className="print-row">
                 <div className="print-meta">
@@ -191,6 +235,9 @@ export function LabelPrints({ personalLinksEnabled = false }: { personalLinksEna
                   {current && (
                     <div className={`print-current ${current}`}>
                       You labeled this: {current === "failed" ? "failed" : "succeeded"}
+                      {current === "failed" && savedReason
+                        ? ` · ${savedReason}${p.cancel_reason === "other" && p.cancel_reason_text ? ` (${p.cancel_reason_text})` : ""}`
+                        : ""}
                     </div>
                   )}
                   {!canLabel && !current && (
@@ -214,11 +261,38 @@ export function LabelPrints({ personalLinksEnabled = false }: { personalLinksEna
                     variant="ghost"
                     size="sm"
                     disabled={saving === p.job_id || !canLabel}
-                    onClick={() => label(p, "failed")}
+                    onClick={() => startFailed(p)}
                   >
                     Print failed
                   </Button>
                 </div>
+                {showPicker && (
+                  <CancelReasonPicker
+                    groupId={`cancel-reason-${p.job_id}`}
+                    selected={
+                      picking === p.job_id
+                        ? picked
+                        : isCancelReason(p.cancel_reason)
+                          ? p.cancel_reason
+                          : null
+                    }
+                    note={picking === p.job_id ? note : (p.cancel_reason_text ?? "")}
+                    disabled={saving === p.job_id}
+                    onPick={(reason) => {
+                      setPicking(p.job_id);
+                      setPicked(reason);
+                      if (reason !== "other") {
+                        void label(p, "failed", reason);
+                      }
+                    }}
+                    onNoteChange={(value) => {
+                      setPicking(p.job_id);
+                      setPicked("other");
+                      setNote(value);
+                    }}
+                    onSaveOther={() => label(p, "failed", "other", picking === p.job_id ? note : (p.cancel_reason_text ?? ""))}
+                  />
+                )}
                 {msg?.msg && <div className={`form-msg ${msg.kind} print-msg`}>{msg.msg}</div>}
               </li>
             );

@@ -1,0 +1,10 @@
+[
+  {"code": "spaghetti_detached", "label": "spaghetti/detached"},
+  {"code": "warping", "label": "warping"},
+  {"code": "adhesion", "label": "adhesion"},
+  {"code": "clog_under_extrusion", "label": "clog/under-extrusion"},
+  {"code": "layer_shift", "label": "layer shift"},
+  {"code": "wrong_settings_file", "label": "wrong settings/file"},
+  {"code": "user_changed_mind", "label": "user changed mind"},
+  {"code": "other", "label": "other"}
+]

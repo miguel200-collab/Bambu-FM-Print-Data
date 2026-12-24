@@ -2,7 +2,12 @@
 
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import type { Outcome } from "@/lib/labeling";
+import { CancelReasonPicker } from "@/components/CancelReasonPicker";
+import {
+  parseCancelReasonNote,
+  type CancelReason,
+  type Outcome,
+} from "@/lib/labeling";
 
 interface Props {
   token: string;
@@ -17,15 +22,34 @@ export function LabelByLink({ token, filename, printer }: Props) {
   const [saving, setSaving] = useState(false);
   const [done, setDone] = useState<Outcome | null>(null);
   const [error, setError] = useState("");
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<CancelReason | null>(null);
+  const [note, setNote] = useState("");
 
-  async function submit(outcome: Outcome) {
+  async function submit(outcome: Outcome, reason?: CancelReason, reasonText?: string) {
+    if (outcome === "failed" && !reason) {
+      setPicking(true);
+      setError("");
+      return;
+    }
+    const cleanedNote = reason === "other" ? parseCancelReasonNote(reasonText ?? "") : null;
+    if (outcome === "failed" && reason === "other" && !cleanedNote) {
+      setError("Add a short note for other.");
+      return;
+    }
     setSaving(true);
     setError("");
     try {
       const res = await fetch("/api/label", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ token, outcome }),
+        body: JSON.stringify({
+          token,
+          outcome,
+          ...(outcome === "failed"
+            ? { cancel_reason: reason, cancel_reason_text: cleanedNote }
+            : {}),
+        }),
       });
       const data = (await res.json()) as { error?: string };
       if (!res.ok) {
@@ -67,6 +91,20 @@ export function LabelByLink({ token, filename, printer }: Props) {
               Print failed
             </Button>
           </div>
+          {picking && (
+            <CancelReasonPicker
+              groupId="cancel-reason-email-link"
+              selected={picked}
+              note={note}
+              disabled={saving}
+              onPick={(reason) => {
+                setPicked(reason);
+                if (reason !== "other") void submit("failed", reason);
+              }}
+              onNoteChange={setNote}
+              onSaveOther={() => submit("failed", "other", note)}
+            />
+          )}
         </li>
       </ul>
       {error && <div className="form-msg err" style={{ marginTop: "0.75rem" }}>{error}</div>}

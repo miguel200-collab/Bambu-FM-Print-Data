@@ -37,6 +37,8 @@ export async function POST(req: Request) {
         outcome: body.outcome,
         source: "personal",
         netid: session.claims.netid,
+        cancel_reason: body.cancel_reason,
+        cancel_reason_text: body.cancel_reason_text,
       },
     });
     if (!res.ok) {

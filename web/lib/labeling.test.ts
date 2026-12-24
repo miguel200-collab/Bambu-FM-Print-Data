@@ -1,11 +1,15 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
+  CANCEL_REASONS,
   FAILURE_DEFINITION,
+  cancelReasonLabel,
+  isCancelReason,
   isJobId,
   isOutcome,
   normalizeNetId,
   outcomeFromLabel,
+  parseCancelReasonNote,
 } from "./labeling";
 
 // The SAME cases are asserted in Python (tests/test_matching.py), so the web and
@@ -55,5 +59,39 @@ describe("outcomes", () => {
     expect(FAILURE_DEFINITION).toMatch(/did not complete/);
     expect(FAILURE_DEFINITION).toMatch(/unusable/);
     expect(FAILURE_DEFINITION.split(".").filter(Boolean)).toHaveLength(1);
+  });
+});
+
+const cancelReasonFixture = JSON.parse(
+  readFileSync(new URL("../../tests/fixtures/cancel_reasons.json", import.meta.url), "utf-8"),
+) as { code: string; label: string }[];
+
+describe("cancel reasons", () => {
+  it("matches the shared station fixture", () => {
+    expect(CANCEL_REASONS.map((reason) => ({ code: reason.code, label: reason.label }))).toEqual(
+      cancelReasonFixture,
+    );
+  });
+
+  it("exposes the eight student-facing choices as stable machine codes", () => {
+    expect(CANCEL_REASONS.map((reason) => reason.label)).toEqual([
+      "spaghetti/detached",
+      "warping",
+      "adhesion",
+      "clog/under-extrusion",
+      "layer shift",
+      "wrong settings/file",
+      "user changed mind",
+      "other",
+    ]);
+    expect(isCancelReason("spaghetti_detached")).toBe(true);
+    expect(isCancelReason("Spaghetti/detached")).toBe(false);
+    expect(cancelReasonLabel("clog_under_extrusion")).toBe("clog/under-extrusion");
+  });
+
+  it("strips a short other-note and rejects empty or over-long text", () => {
+    expect(parseCancelReasonNote("  bed clip  ")).toBe("bed clip");
+    expect(parseCancelReasonNote("   ")).toBeNull();
+    expect(parseCancelReasonNote("x".repeat(201))).toBeNull();
   });
 });
