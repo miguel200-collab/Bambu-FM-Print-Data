@@ -3,7 +3,9 @@ gcode_archive.py — Research copies of every archived .gcode.3mf, keyed by SHA-
 
 The student inbox keeps its existing layout so Bambu Farm Manager, matching, and
 personal-print downloads stay unchanged. This module writes a second copy under
-``<inbox>/_gcode/<file_sha256>.gcode.3mf``. Identical bytes share one file.
+``<inbox>/_gcode#sha256/<file_sha256>.gcode.3mf``. Identical bytes share one file.
+The folder name contains ``#``, which ``sanitize_name`` never keeps, so a student
+folder cannot collide with it.
 
 ``job_id`` is unknown at upload time. The SQLite row is written with ``job_id``
 NULL, then filled when a print job matches that upload.
@@ -26,7 +28,7 @@ from station import gcode_features
 
 log = logging.getLogger(__name__)
 
-RESEARCH_DIRNAME = "_gcode"
+RESEARCH_DIRNAME = "_gcode#sha256"
 DEFAULT_ARCHIVE_DISK_WARN_BYTES = 20 * 1024 * 1024 * 1024
 DEFAULT_ARCHIVE_MIN_FREE_BYTES = 5 * 1024 * 1024 * 1024
 
@@ -52,11 +54,20 @@ def store_research_copy(inbox_dir: Path, source: Path, file_sha256: str) -> str:
         existing = gcode_features.sha256_file(dest)
         if existing == file_sha256.lower():
             return research_relpath(file_sha256)
-        log.warning(
-            "Research archive %s exists with a different hash; leaving both files in place.",
-            dest.name,
-        )
-        return research_relpath(file_sha256)
+        source_sha = gcode_features.sha256_file(source)
+        if source_sha == file_sha256.lower():
+            log.warning(
+                "Research archive %s hash mismatch; rewriting it from the inbox file.",
+                dest.name,
+            )
+        else:
+            log.warning(
+                "Research archive %s hash mismatch and inbox file hash %s does not match; "
+                "leaving the research file unchanged.",
+                dest.name,
+                source_sha[:12],
+            )
+            return research_relpath(file_sha256)
     tmp = dest.with_name(dest.name + ".tmp")
     try:
         shutil.copy2(source, tmp)

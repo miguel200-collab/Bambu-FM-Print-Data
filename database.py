@@ -645,6 +645,9 @@ def record_gcode_archive(
     Idempotent: a second call for the same upload updates the unmatched row and
     leaves any already-linked job rows pointing at the same SHA-256 path.
     """
+    from station.gcode_archive import research_relpath
+
+    archive_path = research_relpath(file_sha256)
     archive_id = f"upload:{upload_id}"
     with _connect() as conn:
         existing = conn.execute(
@@ -705,6 +708,19 @@ def link_job_gcode_archive(job_id: str) -> Optional[sqlite3.Row]:
             "SELECT * FROM gcode_archives WHERE job_id = ?", (job_id,)
         ).fetchone()
         if already is not None:
+            sha = already["file_sha256"]
+            if sha:
+                from station.gcode_archive import research_relpath
+
+                expected = research_relpath(str(sha))
+                if already["archive_path"] != expected:
+                    conn.execute(
+                        "UPDATE gcode_archives SET archive_path = ? WHERE job_id = ?",
+                        (expected, job_id),
+                    )
+                    already = conn.execute(
+                        "SELECT * FROM gcode_archives WHERE job_id = ?", (job_id,)
+                    ).fetchone()
             return already
 
     job = get_job(job_id)
@@ -726,17 +742,19 @@ def link_job_gcode_archive(job_id: str) -> Optional[sqlite3.Row]:
                LIMIT 1""",
             (upload_id,),
         ).fetchone()
+        from station.gcode_archive import research_relpath
+
         if source is None:
-            if upload is None or not upload["file_sha256"] or not upload["archive_path"]:
+            if upload is None or not upload["file_sha256"]:
                 return None
-            archive_path = str(upload["archive_path"])
             file_sha256 = str(upload["file_sha256"])
+            archive_path = research_relpath(file_sha256)
             size = upload["archive_file_size"]
-            inbox_path = str(upload["archive_path"])
+            inbox_path = str(upload["archive_path"]) if upload["archive_path"] else None
             archived_at = datetime.now(timezone.utc).isoformat()
         else:
-            archive_path = str(source["archive_path"])
             file_sha256 = str(source["file_sha256"])
+            archive_path = research_relpath(file_sha256)
             size = source["archive_file_size"]
             inbox_path = source["inbox_path"]
             archived_at = str(source["archived_at"])

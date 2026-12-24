@@ -4,7 +4,7 @@ G-code research archive keyed by `job_id` and `file_sha256`, plus a disk-use war
 
 ## G-code research archive
 
-Every processed upload still lands in the student inbox at `web.inbox_dir/<netid>/`. Matching, blob-delete verification, and personal-print downloads still read `uploads.archive_path`. A second copy is stored at `web.inbox_dir/_gcode/<file_sha256>.gcode.3mf`. Identical bytes share that file.
+Every processed upload still lands in the student inbox at `web.inbox_dir/<netid>/`. Matching, blob-delete verification, and personal-print downloads still read `uploads.archive_path`. A second copy is stored at `web.inbox_dir/_gcode#sha256/<file_sha256>.gcode.3mf`. Identical bytes share that file. The folder name contains `#`, which a sanitized NetID cannot contain, so a student folder cannot collide with it. `gcode_archives.archive_path` always stores that research path, never the student inbox path.
 
 `job_id` is unknown at upload time. `gcode_archives` records the upload with `job_id` NULL. The station writes `job_id` when a print job matches that upload (job start, job end, and startup catch-up). Ambiguous matches stay unlinked. A reprint of the same upload gets its own row that points at the same SHA-256 file.
 
@@ -89,4 +89,4 @@ Point `STATION_API_URL` at the station API. For screenshots in this branch, a lo
 
 Do not deploy this branch until the manual Jan 3 release. Restart the station process after pulling so `init_db` runs. No config key, port, or path changes. No Vercel env changes. After station restart, a unique-match label saves, and an ambiguous match returns 409 with nothing written.
 
-For the G-code research archive on this branch: pull, restart MakerLabStation in place, confirm `makerlab.log` shows database initialised, then after a test upload confirm `C:\BambuSubmissions\_gcode\` contains a `.gcode.3mf` whose SHA-256 matches `uploads.file_sha256`. After that file is printed, `gcode_archives.job_id` is filled. Disk keys in `config.json` are optional.
+For the G-code research archive on this branch: pull, restart MakerLabStation in place, confirm `makerlab.log` shows database initialised, then after a test upload confirm `C:\BambuSubmissions\_gcode#sha256\` contains a `.gcode.3mf` whose SHA-256 matches `uploads.file_sha256`. After that file is printed, `gcode_archives.job_id` is filled. Disk keys in `config.json` are optional.

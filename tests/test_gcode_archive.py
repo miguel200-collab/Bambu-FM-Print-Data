@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import queue
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -10,6 +12,7 @@ from pathlib import Path
 import pytest
 
 import database as db
+from mqtt_listener import PrinterMonitor
 from station import file_watcher as fw
 from station import gcode_archive as ga
 from station import gcode_features as gf
@@ -88,6 +91,7 @@ def test_processed_upload_is_archived_and_tied_to_job_id_and_sha256(harness):
     unmatched = db.gcode_archive_for_upload(upload["upload_id"])
     assert unmatched is not None
     assert unmatched["file_sha256"] == upload["file_sha256"]
+    assert unmatched["archive_path"] == ga.research_relpath(upload["file_sha256"])
     research = harness.inbox / unmatched["archive_path"]
     assert research.is_file()
 
@@ -280,3 +284,249 @@ def test_reprint_of_the_same_upload_gets_its_own_job_row(harness):
     assert a["file_sha256"] == b["file_sha256"]
     assert a["archive_path"] == b["archive_path"]
     assert (harness.inbox / a["archive_path"]).is_file()
+
+
+# --------------------------------------------------------------------------- fix-round coverage
+
+
+def test_job_link_before_research_row_never_stores_inbox_path(tmp_db):
+    """A match that happens before gcode_archives exists must not record the inbox path."""
+    sha = "ab" * 32
+    inbox_path = "ab123/ab123_bracket.gcode.3mf"
+    db.create_upload(
+        "u-early", "k-early", "ab123", "bracket.gcode.3mf", "ab123_bracket.gcode.3mf",
+        "any", _iso(T0),
+    )
+    db.mark_uploaded("u-early", None, _iso(T0), status="done")
+    db.set_upload_archive("u-early", inbox_path, sha, 12)
+    db.create_job(
+        job_id="job-early",
+        printer_serial="SER1",
+        printer_ip="10.0.0.1",
+        start_time=_iso(T0 + timedelta(minutes=5)),
+        subtask_name="ab123_bracket",
+    )
+    linked = db.link_job_gcode_archive("job-early")
+    assert linked is not None
+    assert linked["job_id"] == "job-early"
+    assert linked["file_sha256"] == sha
+    assert linked["archive_path"] == ga.research_relpath(sha)
+    assert linked["archive_path"] != inbox_path
+    assert not str(linked["archive_path"]).startswith("ab123/")
+
+
+def test_job_link_without_sha_stays_unlinked(tmp_db):
+    db.create_upload(
+        "u-nosha", "k-nosha", "ab123", "bracket.gcode.3mf", "ab123_bracket.gcode.3mf",
+        "any", _iso(T0),
+    )
+    db.mark_uploaded("u-nosha", None, _iso(T0), status="done")
+    db.set_upload_archive("u-nosha", "ab123/ab123_bracket.gcode.3mf", "", 12)
+    db.create_job(
+        job_id="job-nosha",
+        printer_serial="SER1",
+        printer_ip="10.0.0.1",
+        start_time=_iso(T0 + timedelta(minutes=5)),
+        subtask_name="ab123_bracket",
+    )
+    assert db.link_job_gcode_archive("job-nosha") is None
+    assert db.gcode_archive_for_job("job-nosha") is None
+
+
+def test_free_space_warning_triggers_without_deleting(tmp_path, monkeypatch, caplog):
+    ga.reset_disk_status()
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    kept = inbox / "tiny.gcode.3mf"
+    kept.write_bytes(b"abc")
+
+    class Usage:
+        free = 100
+        total = 10_000
+        used = 9_900
+
+    monkeypatch.setattr(ga.shutil, "disk_usage", lambda _path: Usage())
+    with caplog.at_level("WARNING", logger="station.gcode_archive"):
+        status = ga.check_disk(inbox, warn_bytes=10_000_000, min_free_bytes=1_000)
+    assert status["over_used"] is False
+    assert status["over_free"] is True
+    assert status["over_threshold"] is True
+    assert "Archives were not deleted" in caplog.text
+    assert kept.read_bytes() == b"abc"
+
+
+def test_identical_bytes_are_stored_once(harness):
+    payload = good_3mf_bytes(harness.tmp_path, names=["Same"])
+    harness.payload["bytes"] = payload
+    harness.watcher._process_blob(blob(filename="one.gcode.3mf", url=blob_url("one")))
+    first = _upload_row()
+    harness.watcher._process_blob(blob(filename="two.gcode.3mf", url=blob_url("two")))
+    second = _upload_row()
+    assert first["upload_id"] != second["upload_id"]
+    assert first["file_sha256"] == second["file_sha256"]
+    research = list((harness.inbox / ga.RESEARCH_DIRNAME).glob("*.gcode.3mf"))
+    assert len(research) == 1
+    assert research[0].read_bytes() == payload
+    row1 = db.gcode_archive_for_upload(first["upload_id"])
+    row2 = db.gcode_archive_for_upload(second["upload_id"])
+    assert row1 is not None and row2 is not None
+    assert row1["archive_path"] == row2["archive_path"] == ga.research_relpath(first["file_sha256"])
+
+
+def test_hash_mismatch_rewrites_research_copy_from_matching_inbox(tmp_path, caplog):
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    source = inbox / "ab123" / "ab123_bracket.gcode.3mf"
+    source.parent.mkdir()
+    source.write_bytes(b"good-bytes")
+    sha = hashlib.sha256(b"good-bytes").hexdigest()
+    dest = ga.research_abspath(inbox, sha)
+    dest.parent.mkdir()
+    dest.write_bytes(b"corrupt")
+    with caplog.at_level("WARNING", logger="station.gcode_archive"):
+        rel = ga.store_research_copy(inbox, source, sha)
+    assert rel == ga.research_relpath(sha)
+    assert dest.read_bytes() == b"good-bytes"
+    assert source.read_bytes() == b"good-bytes"
+    assert "rewriting it from the inbox file" in caplog.text
+
+
+def test_hash_mismatch_leaves_research_copy_when_inbox_hash_differs(tmp_path, caplog):
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    source = inbox / "ab123" / "ab123_bracket.gcode.3mf"
+    source.parent.mkdir()
+    source.write_bytes(b"other-bytes")
+    sha = hashlib.sha256(b"good-bytes").hexdigest()
+    dest = ga.research_abspath(inbox, sha)
+    dest.parent.mkdir()
+    dest.write_bytes(b"corrupt")
+    with caplog.at_level("WARNING", logger="station.gcode_archive"):
+        ga.store_research_copy(inbox, source, sha)
+    assert dest.read_bytes() == b"corrupt"
+    assert source.read_bytes() == b"other-bytes"
+    assert "leaving the research file unchanged" in caplog.text
+    assert "leaving both files" not in caplog.text
+
+
+def test_netid_gcode_cannot_collide_with_research_folder(harness):
+    harness.payload["bytes"] = good_3mf_bytes(harness.tmp_path, names=["Bracket"])
+    harness.watcher._process_blob(blob(name="_gcode"))
+    upload = _upload_row()
+    student_dir = harness.inbox / "_gcode"
+    research_dir = harness.inbox / ga.RESEARCH_DIRNAME
+    assert student_dir.is_dir()
+    assert research_dir.is_dir()
+    assert student_dir.resolve() != research_dir.resolve()
+    student_files = list(student_dir.glob("*.gcode.3mf"))
+    research_files = list(research_dir.glob("*.gcode.3mf"))
+    assert len(student_files) == 1
+    assert len(research_files) == 1
+    assert student_files[0].read_bytes() == research_files[0].read_bytes() == harness.payload["bytes"]
+    row = db.gcode_archive_for_upload(upload["upload_id"])
+    assert row is not None
+    assert row["archive_path"].startswith(f"{ga.RESEARCH_DIRNAME}/")
+    assert "#" in ga.RESEARCH_DIRNAME
+
+
+def test_watcher_start_catch_up_writes_missing_research_copy(harness, monkeypatch):
+    payload = good_3mf_bytes(harness.tmp_path, names=["Bracket"])
+    sha = hashlib.sha256(payload).hexdigest()
+    inbox_rel = "ab123/ab123_bracket.gcode.3mf"
+    dest = harness.inbox / inbox_rel
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(payload)
+    db.create_upload(
+        "u-catch", "k-catch", "ab123", "bracket.gcode.3mf", "ab123_bracket.gcode.3mf",
+        "any", _iso(T0),
+    )
+    db.mark_uploaded("u-catch", None, _iso(T0), status="done")
+    db.set_upload_archive("u-catch", inbox_rel, sha, len(payload))
+    assert db.gcode_archive_for_upload("u-catch") is None
+    monkeypatch.setattr(
+        harness.watcher, "_list_pending_blobs", lambda: fw.BlobListResult([], True),
+    )
+    harness.watcher.start()
+    try:
+        row = db.gcode_archive_for_upload("u-catch")
+        assert row is not None
+        assert row["archive_path"] == ga.research_relpath(sha)
+        research = harness.inbox / row["archive_path"]
+        assert research.is_file()
+        assert research.read_bytes() == payload
+        assert dest.is_file()
+    finally:
+        harness.watcher.stop()
+
+
+class _MqttMsg:
+    def __init__(self, payload):
+        self.payload = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+
+
+def _feed(monitor, **print_fields):
+    monitor._on_message(None, None, _MqttMsg({"print": print_fields}))
+
+
+def _monitor():
+    return PrinterMonitor(
+        hostname="10.0.0.9",
+        serial="SER1",
+        access_code="12345678",
+        name="The Allee",
+        event_queue=queue.Queue(),
+    )
+
+
+def test_mqtt_job_start_fills_job_id(harness):
+    harness.payload["bytes"] = good_3mf_bytes(harness.tmp_path, names=["Bracket"])
+    harness.watcher._process_blob(blob())
+    upload = _upload_row()
+    monitor = _monitor()
+    _feed(monitor, gcode_state="IDLE")
+    _feed(monitor, gcode_state="RUNNING", subtask_name="ab123_bracket")
+    job_id = monitor._current_job_id
+    assert job_id
+    linked = db.gcode_archive_for_job(job_id)
+    assert linked is not None
+    assert linked["job_id"] == job_id
+    assert linked["upload_id"] == upload["upload_id"]
+    assert linked["archive_path"] == ga.research_relpath(upload["file_sha256"])
+
+
+def test_mqtt_job_end_fills_job_id(harness):
+    monitor = _monitor()
+    _feed(monitor, gcode_state="IDLE")
+    _feed(monitor, gcode_state="RUNNING", subtask_name="ab123_bracket")
+    job_id = monitor._current_job_id
+    assert job_id
+    assert db.gcode_archive_for_job(job_id) is None
+    harness.payload["bytes"] = good_3mf_bytes(harness.tmp_path, names=["Bracket"])
+    harness.watcher._process_blob(blob())
+    upload = _upload_row()
+    _feed(monitor, gcode_state="FINISH")
+    linked = db.gcode_archive_for_job(job_id)
+    assert linked is not None
+    assert linked["job_id"] == job_id
+    assert linked["upload_id"] == upload["upload_id"]
+    assert linked["archive_path"] == ga.research_relpath(upload["file_sha256"])
+
+
+def test_mqtt_ambiguous_match_stays_unlinked(tmp_db):
+    now = datetime.now(timezone.utc)
+    for upload_id, student in (("u-amb-a", "ab123"), ("u-amb-b", "cd456")):
+        db.create_upload(
+            upload_id, f"k-{upload_id}", student, "shared.gcode.3mf", "shared.gcode.3mf",
+            "any", _iso(now),
+        )
+        db.mark_uploaded(upload_id, None, _iso(now), status="done")
+        db.set_upload_archive(upload_id, f"{student}/shared.gcode.3mf", "cd" * 32, 12)
+    monitor = _monitor()
+    _feed(monitor, gcode_state="IDLE")
+    _feed(monitor, gcode_state="RUNNING", subtask_name="shared")
+    job_id = monitor._current_job_id
+    assert job_id
+    assert db.find_upload_for_job("shared", db.get_job(job_id)["start_time"]).confidence == "ambiguous"
+    assert db.gcode_archive_for_job(job_id) is None
+    _feed(monitor, gcode_state="FINISH")
+    assert db.gcode_archive_for_job(job_id) is None
