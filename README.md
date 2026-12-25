@@ -414,7 +414,10 @@ query is a quick approximation.)
 | `subtask_name`   | TEXT    | File name reported by the printer |
 | `gcode_file`     | TEXT    | Internal printer path |
 | `start_time` / `end_time` | TEXT | ISO-8601 UTC |
-| `final_state`    | TEXT    | `"FINISH"` or `"FAILED"` (NULL = never ended) |
+| `final_state`    | TEXT    | `"FINISH"`, `"FAILED"`, or `"CANCELED"` (NULL = never ended) |
+| `unresolved_reason` | TEXT | Non-final reason when a stale job never ended. NULL while the job is open and still inside the threshold, or after a late final state. |
+| `unresolved_detail` | TEXT | Evidence the sweep checked for that reason |
+| `unresolved_at`  | TEXT    | When the sweep first marked the job |
 | `print_error`    | INTEGER | The printer's own error code, if any |
 | `nozzle_temper` / `bed_temper` | REAL | Temperatures at end of print |
 | `filament_type`  | TEXT    | e.g. `PLA`, `PETG` |

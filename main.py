@@ -36,6 +36,7 @@ from typing import Optional
 
 import database as db
 from mqtt_listener import PrintEndEvent, PrinterMonitor
+from station import unresolved
 from station.label_notifier import LabelNotifier
 
 # ---------------------------------------------------------------------------
@@ -120,9 +121,35 @@ def _load_full_config() -> dict:
         return json.load(f)
 
 
+def _unresolved_after_s(full_config: dict) -> float:
+    raw = (full_config.get("labels") or {}).get(
+        "unresolved_after_s", unresolved.DEFAULT_UNRESOLVED_AFTER_S
+    )
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return float(unresolved.DEFAULT_UNRESOLVED_AFTER_S)
+    return value if value > 0 else float(unresolved.DEFAULT_UNRESOLVED_AFTER_S)
+
+
+def _run_unresolved_sweep(monitors: list, threshold_s: float) -> None:
+    log = logging.getLogger("main")
+    try:
+        db.record_station_heartbeat()
+        marked = unresolved.sweep_unresolved_jobs(
+            threshold_s=threshold_s,
+            live_by_serial=unresolved.live_snapshots(monitors),
+        )
+        if marked:
+            log.info("Unresolved sweep marked %d job(s).", marked)
+    except Exception as exc:  # noqa: BLE001 — sweep must not stop the daemon
+        log.exception("Unresolved sweep failed: %s", exc)
+
+
 def _start_station_services(
     monitors: list[PrinterMonitor],
     full_config: dict,
+    on_poll: Optional[Callable[[], None]] = None,
 ) -> list:
     """
     Start the FastAPI status/camera/label server and the Vercel Blob file watcher.
@@ -181,6 +208,7 @@ def _start_station_services(
                 get_monitors=get_monitors,
                 base_dir=_BASE_DIR,
                 inbox_dir=Path(web_cfg["inbox_dir"]) if web_cfg.get("inbox_dir") else None,
+                on_poll=on_poll,
                 # 0 = webhook-driven (no continuous polling); set poll_interval_s
                 # in config to enable a rare safety-net fallback poll.
                 poll_interval=float(web_cfg.get("poll_interval_s", 0) or 0),
@@ -277,7 +305,7 @@ def _run_mock(event_queue: queue.Queue) -> None:
 # Headless event loop
 # ---------------------------------------------------------------------------
 
-def _make_heartbeat(monitors: list) -> Callable[[], None]:
+def _make_heartbeat(monitors: list, threshold_s: float = unresolved.DEFAULT_UNRESOLVED_AFTER_S) -> Callable[[], None]:
     """Returns a function that logs daemon health (called periodically)."""
     log = logging.getLogger("main")
 
@@ -287,6 +315,7 @@ def _make_heartbeat(monitors: list) -> Callable[[], None]:
             log.info("Heartbeat: %d/%d printer(s) connected.", connected, len(monitors))
         else:
             log.info("Heartbeat: running (no live monitors / mock mode).")
+        _run_unresolved_sweep(monitors, threshold_s)
 
     return beat
 
@@ -410,6 +439,7 @@ def main() -> None:
         # Never let fake jobs touch the real dataset.
         db.DB_PATH = _MOCK_DB_PATH
     db.init_db()
+    db.record_station_start()
 
     event_queue: queue.Queue = queue.Queue()
     monitors: list[PrinterMonitor] = []
@@ -449,9 +479,16 @@ def main() -> None:
         db.set_audit_rate(db.DEFAULT_AUDIT_RATE)
     db.select_pending_audits()
 
+    threshold_s = _unresolved_after_s(full_config)
+    _run_unresolved_sweep(monitors, threshold_s)
+
     # Start the optional station services (FastAPI status/camera/label server +
     # the Vercel Blob file watcher). No-ops if the "web" section is absent.
-    services = _start_station_services(monitors, full_config)
+    services = _start_station_services(
+        monitors,
+        full_config,
+        on_poll=lambda: _run_unresolved_sweep(monitors, threshold_s),
+    )
 
     stop_event = threading.Event()
     _install_signal_handlers(stop_event)
@@ -465,7 +502,7 @@ def main() -> None:
             # without recorded consent). See station/label_notifier.py.
             notifier=LabelNotifier.from_config(full_config),
             stop_event=stop_event,
-            heartbeat=_make_heartbeat(monitors),
+            heartbeat=_make_heartbeat(monitors, threshold_s),
         )
     except KeyboardInterrupt:
         log.info("Interrupted by user.")

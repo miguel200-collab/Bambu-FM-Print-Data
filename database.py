@@ -81,7 +81,10 @@ CREATE TABLE IF NOT EXISTS print_jobs (
     cancel_reason           TEXT,     -- machine code for a failed/canceled human label
     cancel_reason_text      TEXT,     -- stripped note, only when cancel_reason is other
     audit_selected          INTEGER,  -- NULL = not yet rolled, 0 = skipped, 1 = picked
-    audit_selected_at       TEXT      -- when the one-time audit pick ran
+    audit_selected_at       TEXT,     -- when the one-time audit pick ran
+    unresolved_reason       TEXT,     -- non-final reason when the job never reached FINISH/FAILED/CANCELED
+    unresolved_detail       TEXT,     -- evidence checked for that reason
+    unresolved_at           TEXT      -- when the sweep first marked the job
 );
 """
 
@@ -150,6 +153,36 @@ CREATE TABLE IF NOT EXISTS file_features (
 );
 """
 
+_CREATE_STATION_RUNTIME = """
+CREATE TABLE IF NOT EXISTS station_runtime (
+    id            INTEGER PRIMARY KEY CHECK (id = 1),
+    started_at    TEXT NOT NULL,
+    last_seen_at  TEXT NOT NULL
+);
+"""
+
+_CREATE_STATION_GAPS = """
+CREATE TABLE IF NOT EXISTS station_gaps (
+    gap_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    gap_start  TEXT NOT NULL,
+    gap_end    TEXT NOT NULL
+);
+"""
+
+_CREATE_PRINTER_LINK = """
+CREATE TABLE IF NOT EXISTS printer_link (
+    printer_serial     TEXT PRIMARY KEY,
+    last_message_at    TEXT,
+    last_connect_at    TEXT,
+    last_disconnect_at TEXT,
+    connected          INTEGER,
+    last_gcode_state   TEXT,
+    last_subtask_name  TEXT,
+    last_mc_percent    INTEGER,
+    last_error         TEXT
+);
+"""
+
 _CREATE_GCODE_ARCHIVES = """
 CREATE TABLE IF NOT EXISTS gcode_archives (
     archive_id         TEXT PRIMARY KEY,
@@ -179,6 +212,9 @@ _COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
         "cancel_reason_text": "TEXT",
         "audit_selected": "INTEGER",
         "audit_selected_at": "TEXT",
+        "unresolved_reason": "TEXT",
+        "unresolved_detail": "TEXT",
+        "unresolved_at": "TEXT",
     },
     "uploads": {
         "era": "INTEGER",
@@ -205,6 +241,8 @@ _INDEX_MIGRATIONS: tuple[str, ...] = (
     "ON gcode_archives(upload_id)",
     "CREATE INDEX IF NOT EXISTS idx_gcode_archives_sha "
     "ON gcode_archives(file_sha256)",
+    "CREATE INDEX IF NOT EXISTS idx_print_jobs_unresolved "
+    "ON print_jobs(unresolved_reason) WHERE unresolved_reason IS NOT NULL",
 )
 
 # One-off backfills, run ONLY at the moment the column is first added, so they
@@ -289,6 +327,9 @@ def init_db() -> None:
         conn.execute(_create_file_features_sql())
         conn.execute(_CREATE_GCODE_ARCHIVES)
         conn.execute(_CREATE_AUDIT_LABELS)
+        conn.execute(_CREATE_STATION_RUNTIME)
+        conn.execute(_CREATE_STATION_GAPS)
+        conn.execute(_CREATE_PRINTER_LINK)
         _migrate(conn)
     log.info("Database initialised at %s", DB_PATH)
 
@@ -389,6 +430,9 @@ def update_job_end(
     if print_error is not None:
         updates["print_error"] = print_error
 
+    updates["unresolved_reason"] = None
+    updates["unresolved_detail"] = None
+    updates["unresolved_at"] = None
     set_clause = ", ".join(f"{col} = ?" for col in updates)
     values = list(updates.values()) + [job_id]
 
@@ -666,7 +710,7 @@ def list_audit_queue(
                WHERE print_jobs.audit_selected = 1
                  AND print_jobs.final_state IS NOT NULL
                  AND audit_labels.job_id IS NULL
-               ORDER BY print_jobs.end_time DESC"""
+               ORDER BY print_jobs.start_time DESC, print_jobs.job_id DESC"""
         ).fetchall()
 
     out: list[dict[str, Any]] = []
@@ -1351,4 +1395,181 @@ def list_uploads_for_backfill() -> list[sqlite3.Row]:
             """SELECT upload_id, student_name, renamed_filename, received_at, file_sha256
                FROM uploads WHERE upload_status = 'done'
                ORDER BY received_at ASC, upload_id ASC"""
+        ).fetchall()
+
+
+def _iso_now(now: Optional[datetime] = None) -> str:
+    return (now or datetime.now(timezone.utc)).isoformat()
+
+
+def record_station_start(now: Optional[datetime] = None) -> None:
+    """Record a new process start and close any gap since the last heartbeat."""
+    stamp = _iso_now(now)
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT last_seen_at FROM station_runtime WHERE id = 1"
+        ).fetchone()
+        if row is not None and row["last_seen_at"] and row["last_seen_at"] < stamp:
+            conn.execute(
+                "INSERT INTO station_gaps (gap_start, gap_end) VALUES (?, ?)",
+                (row["last_seen_at"], stamp),
+            )
+        conn.execute(
+            """INSERT INTO station_runtime (id, started_at, last_seen_at)
+               VALUES (1, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET started_at = excluded.started_at,
+                                            last_seen_at = excluded.last_seen_at""",
+            (stamp, stamp),
+        )
+
+
+def record_station_heartbeat(now: Optional[datetime] = None) -> None:
+    """Refresh the station last-seen stamp. Creates the runtime row if missing."""
+    stamp = _iso_now(now)
+    with _connect() as conn:
+        conn.execute(
+            """INSERT INTO station_runtime (id, started_at, last_seen_at)
+               VALUES (1, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET last_seen_at = excluded.last_seen_at""",
+            (stamp, stamp),
+        )
+
+
+def list_station_gaps() -> list[sqlite3.Row]:
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT gap_start, gap_end FROM station_gaps ORDER BY gap_id ASC"
+        ).fetchall()
+
+
+def record_printer_link(
+    printer_serial: str,
+    *,
+    last_message_at: Optional[str] = None,
+    last_connect_at: Optional[str] = None,
+    last_disconnect_at: Optional[str] = None,
+    connected: Optional[bool] = None,
+    last_gcode_state: Optional[str] = None,
+    last_subtask_name: Optional[str] = None,
+    last_mc_percent: Optional[int] = None,
+    last_error: Optional[str] = None,
+) -> None:
+    """Upsert the last MQTT observation for one printer. Never stores secrets."""
+    with _connect() as conn:
+        current = conn.execute(
+            "SELECT * FROM printer_link WHERE printer_serial = ?",
+            (printer_serial,),
+        ).fetchone()
+        if current is None:
+            conn.execute(
+                """INSERT INTO printer_link (
+                       printer_serial, last_message_at, last_connect_at, last_disconnect_at,
+                       connected, last_gcode_state, last_subtask_name, last_mc_percent, last_error
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    printer_serial,
+                    last_message_at,
+                    last_connect_at,
+                    last_disconnect_at,
+                    None if connected is None else (1 if connected else 0),
+                    last_gcode_state,
+                    last_subtask_name,
+                    last_mc_percent,
+                    last_error,
+                ),
+            )
+            return
+        conn.execute(
+            """UPDATE printer_link SET
+                   last_message_at = COALESCE(?, last_message_at),
+                   last_connect_at = COALESCE(?, last_connect_at),
+                   last_disconnect_at = COALESCE(?, last_disconnect_at),
+                   connected = COALESCE(?, connected),
+                   last_gcode_state = COALESCE(?, last_gcode_state),
+                   last_subtask_name = COALESCE(?, last_subtask_name),
+                   last_mc_percent = COALESCE(?, last_mc_percent),
+                   last_error = COALESCE(?, last_error)
+               WHERE printer_serial = ?""",
+            (
+                last_message_at,
+                last_connect_at,
+                last_disconnect_at,
+                None if connected is None else (1 if connected else 0),
+                last_gcode_state,
+                last_subtask_name,
+                last_mc_percent,
+                last_error,
+                printer_serial,
+            ),
+        )
+
+
+def get_printer_link(printer_serial: str) -> Optional[sqlite3.Row]:
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT * FROM printer_link WHERE printer_serial = ?",
+            (printer_serial,),
+        ).fetchone()
+
+
+def list_open_jobs() -> list[sqlite3.Row]:
+    with _connect() as conn:
+        return conn.execute(
+            """SELECT * FROM print_jobs
+               WHERE final_state IS NULL
+               ORDER BY start_time ASC, job_id ASC"""
+        ).fetchall()
+
+
+def later_job_on_printer(
+    printer_serial: str, start_time: Optional[str], job_id: str
+) -> Optional[sqlite3.Row]:
+    with _connect() as conn:
+        return conn.execute(
+            """SELECT job_id, start_time, subtask_name FROM print_jobs
+               WHERE printer_serial = ? AND job_id != ?
+                 AND start_time IS NOT NULL
+                 AND (? IS NULL OR start_time > ? OR (start_time = ? AND job_id > ?))
+               ORDER BY start_time ASC, job_id ASC
+               LIMIT 1""",
+            (printer_serial, job_id, start_time, start_time, start_time, job_id),
+        ).fetchone()
+
+
+def clear_job_unresolved(job_id: str) -> bool:
+    """Clear unresolved columns on an open job that is printing again."""
+    with _connect() as conn:
+        updated = conn.execute(
+            """UPDATE print_jobs
+               SET unresolved_reason = NULL, unresolved_detail = NULL, unresolved_at = NULL
+               WHERE job_id = ? AND final_state IS NULL AND unresolved_reason IS NOT NULL""",
+            (job_id,),
+        ).rowcount
+    return updated > 0
+
+
+def mark_job_unresolved(
+    job_id: str, reason: str, detail: str, marked_at: str
+) -> bool:
+    """Store a non-final reason. Never writes final_state. Idempotent."""
+    with _connect() as conn:
+        updated = conn.execute(
+            """UPDATE print_jobs
+               SET unresolved_reason = ?, unresolved_detail = ?, unresolved_at = ?
+               WHERE job_id = ? AND final_state IS NULL AND unresolved_reason IS NULL""",
+            (reason, detail, marked_at, job_id),
+        ).rowcount
+    if updated:
+        log.info("Unresolved job: %s reason=%s", job_id, reason)
+    return updated > 0
+
+
+def list_unresolved_jobs() -> list[sqlite3.Row]:
+    with _connect() as conn:
+        return conn.execute(
+            """SELECT job_id, printer_serial, printer_ip, start_time,
+                      unresolved_reason, unresolved_at
+               FROM print_jobs
+               WHERE final_state IS NULL AND unresolved_reason IS NOT NULL
+               ORDER BY unresolved_reason ASC, start_time ASC, job_id ASC"""
         ).fetchall()

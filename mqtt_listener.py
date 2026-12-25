@@ -175,6 +175,12 @@ class PrinterMonitor:
         with self._lock:
             return self._camera_url
 
+    def _record_link(self, **fields: object) -> None:
+        try:
+            db.record_printer_link(self._serial, **fields)  # type: ignore[arg-type]
+        except Exception as exc:  # noqa: BLE001 — link evidence must not stop MQTT
+            log.warning("[%s] Printer link record failed: %s", self._name, exc)
+
     # ------------------------------------------------------------------
     # MQTT client construction
     # ------------------------------------------------------------------
@@ -210,8 +216,14 @@ class PrinterMonitor:
     def _on_connect(self, client, userdata, connect_flags, reason_code, properties) -> None:
         if reason_code.is_failure:
             log.error("[%s] Connection refused: %s", self._name, reason_code)
+            self._record_link(connected=False, last_error="connect refused")
             return
 
+        self._record_link(
+            connected=True,
+            last_connect_at=datetime.now(timezone.utc).isoformat(),
+            last_error="",
+        )
         topic = f"device/{self._serial}/report"
         client.subscribe(topic, qos=0)
         log.info("[%s] Connected. Subscribed to %s", self._name, topic)
@@ -220,6 +232,11 @@ class PrinterMonitor:
         self._request_pushall(client)
 
     def _on_disconnect(self, client, userdata, disconnect_flags, reason_code, properties) -> None:
+        self._record_link(
+            connected=False,
+            last_disconnect_at=datetime.now(timezone.utc).isoformat(),
+            last_error="disconnect" if reason_code.is_failure else None,
+        )
         if reason_code.is_failure:
             log.warning(
                 "[%s] Unexpected disconnect (%s). Reconnecting with back-off…",
@@ -257,6 +274,18 @@ class PrinterMonitor:
         except Exception as exc:  # noqa: BLE001 — a bad report must not stop the MQTT loop
             log.warning("[%s] Ignoring printer telemetry after error: %s", self._name, exc)
             return
+
+        self._record_link(
+            last_message_at=datetime.now(timezone.utc).isoformat(),
+            connected=True,
+            last_gcode_state=print_data.get("gcode_state")
+            if isinstance(print_data.get("gcode_state"), str)
+            else None,
+            last_subtask_name=print_data.get("subtask_name")
+            if isinstance(print_data.get("subtask_name"), str) and print_data.get("subtask_name")
+            else None,
+            last_mc_percent=self._parse_mc_percent(print_data.get("mc_percent")),
+        )
 
         new_state_raw = print_data.get("gcode_state")
         if not isinstance(new_state_raw, str) or not new_state_raw:
