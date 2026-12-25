@@ -8,7 +8,7 @@ At startup, on the 5 minute heartbeat, and after a Blob fallback poll, the stati
 
 Reasons: `printer_reset_or_new_job`, `station_offline`, `printer_unreachable`, `mqtt_gap`, `unknown`. `poll_missed` is unused because the station does not poll printers. A later MQTT final state keeps the verdict and clears the unresolved columns.
 
-The first sweep marks historical open jobs. See `docs/decisions/unresolved-jobs.md`.
+The first sweep marks historical open jobs. If MQTT later shows that same job still printing, the unresolved columns are cleared. See `docs/decisions/unresolved-jobs.md`.
 
 Report: `python analysis/unresolved_jobs.py`. It prints job_id, printer name, and start time, grouped by reason.
 

@@ -82,23 +82,6 @@ def _connected(snapshot: Optional[Mapping[str, Any]]) -> Optional[bool]:
     return bool(value)
 
 
-def observation_ready(
-    live: Optional[Mapping[str, Any]],
-    link: Optional[Mapping[str, Any]],
-    later_job: bool,
-) -> bool:
-    """False while a live monitor exists but has not reported a state yet."""
-    if later_job:
-        return True
-    if live is None:
-        return True
-    if _state(live):
-        return True
-    if link is not None and _state(link):
-        return True
-    return False
-
-
 def job_is_actively_printing(
     job: Mapping[str, Any],
     live: Optional[Mapping[str, Any]],
@@ -180,11 +163,21 @@ def classify_unresolved(
         )
     checked.append("no station heartbeat gap covering the job")
 
-    connected = _connected(live)
-    if connected is None and link is not None and link.get("connected") is not None:
-        connected = bool(link.get("connected"))
     last_error = _text(link.get("last_error") if link is not None else None)
-    if connected is False or last_error:
+    last_disconnect = None
+    last_connect = None
+    link_connected = None
+    if link is not None:
+        last_disconnect = _aware(parse_ts(link.get("last_disconnect_at")))
+        last_connect = _aware(parse_ts(link.get("last_connect_at")))
+        if link.get("connected") is not None:
+            link_connected = bool(link.get("connected"))
+    disconnected_after_connect = (
+        link_connected is False
+        and last_disconnect is not None
+        and (last_connect is None or last_disconnect >= last_connect)
+    )
+    if last_error or disconnected_after_connect:
         detail = "printer MQTT disconnected"
         if last_error:
             detail = f"{detail}: {last_error}"
@@ -231,22 +224,22 @@ def sweep_unresolved_jobs(
     marked = 0
     stamp = now.isoformat()
     for job in db.list_open_jobs():
-        if job["unresolved_reason"]:
-            continue
-        start = _aware(parse_ts(job["start_time"]))
-        if start is not None and (now - start).total_seconds() < threshold_s:
-            continue
         job_map = {key: job[key] for key in job.keys()}
         serial = str(job_map["printer_serial"])
         live = live_by_serial.get(serial)
         link_row = db.get_printer_link(serial)
         link = dict(link_row) if link_row is not None else None
+        if job_is_actively_printing(job_map, live, link, now, mqtt_gap_s):
+            if job_map.get("unresolved_reason"):
+                db.clear_job_unresolved(str(job_map["job_id"]))
+            continue
+        if job_map.get("unresolved_reason"):
+            continue
+        start = _aware(parse_ts(job_map["start_time"]))
+        if start is not None and (now - start).total_seconds() < threshold_s:
+            continue
         later = db.later_job_on_printer(serial, job_map["start_time"], job_map["job_id"])
         later_map = dict(later) if later is not None else None
-        if not observation_ready(live, link, later_map is not None):
-            continue
-        if job_is_actively_printing(job_map, live, link, now, mqtt_gap_s):
-            continue
         reason, detail = classify_unresolved(
             job_map,
             now=now,

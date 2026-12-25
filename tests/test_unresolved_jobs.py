@@ -141,6 +141,33 @@ def test_active_print_past_threshold_is_not_marked(tmp_db):
     assert row["final_state"] is None
 
 
+def test_marked_job_clears_when_printer_is_still_printing_it(tmp_db):
+    open_job()
+    sweep()
+    assert db.get_job("job-open")["unresolved_reason"] == "unknown"
+    live = {
+        SERIAL: {
+            "serial": SERIAL,
+            "connected": True,
+            "state": "RUNNING",
+            "subtask_name": "ab123_benchy",
+            "mc_percent": 70,
+        }
+    }
+    sweep(live_by_serial=live)
+    row = db.get_job("job-open")
+    assert row["unresolved_reason"] is None
+    assert row["final_state"] is None
+
+
+def test_startup_sweep_marks_historical_open_job_before_mqtt_state(tmp_db):
+    open_job()
+    live = {SERIAL: {"serial": SERIAL, "connected": False, "state": None}}
+    assert sweep(live_by_serial=live) == 1
+    assert db.get_job("job-open")["unresolved_reason"] == "unknown"
+    assert db.get_job("job-open")["final_state"] is None
+
+
 def test_young_job_is_not_marked(tmp_db):
     open_job(start=NOW - timedelta(minutes=10))
     assert sweep() == 0

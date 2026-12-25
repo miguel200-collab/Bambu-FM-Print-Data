@@ -37,7 +37,7 @@ If MQTT later writes FINISH, FAILED, or CANCELED, that final state stays. The un
 
 ## First sweep
 
-The first sweep marks historical open jobs. Rows from before this version usually have no heartbeat or MQTT history, so they land in `printer_reset_or_new_job` when a later job exists, otherwise `unknown`.
+The first sweep marks historical open jobs, even if MQTT has not reported a state yet. Rows from before this version usually have no heartbeat or MQTT history, so they land in `printer_reset_or_new_job` when a later job exists, otherwise `unknown`. If a later sweep sees that same job still printing, the unresolved columns are cleared and `final_state` stays NULL.
 
 ## Cadence
 

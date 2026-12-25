@@ -1536,6 +1536,18 @@ def later_job_on_printer(
         ).fetchone()
 
 
+def clear_job_unresolved(job_id: str) -> bool:
+    """Clear unresolved columns on an open job that is printing again."""
+    with _connect() as conn:
+        updated = conn.execute(
+            """UPDATE print_jobs
+               SET unresolved_reason = NULL, unresolved_detail = NULL, unresolved_at = NULL
+               WHERE job_id = ? AND final_state IS NULL AND unresolved_reason IS NOT NULL""",
+            (job_id,),
+        ).rowcount
+    return updated > 0
+
+
 def mark_job_unresolved(
     job_id: str, reason: str, detail: str, marked_at: str
 ) -> bool:
