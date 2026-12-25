@@ -25,7 +25,7 @@ The default run is read-only. It opens `print_dataset.db` with SQLite `mode=ro`.
 5. ERROR and Traceback lines in `makerlab.log` over the last 24 hours, with up to 5 one-line summaries.
 6. Count of pre-existing jobs with `audit_selected=1` (expected 0 right after the first restart), audit queue size, and unresolved counts by reason from `analysis/unresolved_jobs.py`.
 
-Every report line goes through a redaction pass. The report must not contain the webhook secret, Blob token, printer access code, NetIDs, student names, emails, IPs, or full file names that contain NetIDs. Pattern redaction still runs when `config.json` is missing or invalid. In that case the report prints `FAIL config`, skips log summaries, and ends with `secrets check: FAIL`.
+Every report line goes through a redaction pass. The report must not contain the webhook secret, Blob token, printer access code, NetIDs, student names, emails, IPs, or full file names that contain NetIDs. Pattern redaction covers JSON and `key=value` forms of `webhook_secret`, `webhook`, `access_code`, and `blob_token`, and it keeps the key name. When `config.json` is missing or invalid, the report prints `FAIL config`, skips log summaries, and ends with `secrets check: FAIL`. If the process then crashes, the handler prints only the exception class name.
 
 ## Carry-overs from unresolved jobs
 
@@ -35,3 +35,4 @@ Every report line goes through a redaction pass. The report must not contain the
 
 - A brief disconnect that later leaves a job open past 24 hours can still be marked `unknown` and is never upgraded to `printer_unreachable` (C3/C4).
 - `first_started_at` is written on the latest restart of this version, so a later restart moves the historical cutoff.
+- SQLite `mode=ro` can still fail when the database directory cannot create `-wal` or `-shm` files. That case is left for later.

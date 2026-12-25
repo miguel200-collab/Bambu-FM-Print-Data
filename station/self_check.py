@@ -46,10 +46,17 @@ _NETID_FILE_RE = re.compile(
     r"(?<![A-Za-z0-9])[a-z]{2,3}\d{2,4}[_-][^\s\\/]+",
     re.IGNORECASE,
 )
-_ACCESS_CODE_RE = re.compile(r"(access_code\s*[=:]\s*)(\S+)", re.IGNORECASE)
-_ACCESS_CODE_LEAK_RE = re.compile(r"access_code\s*[=:]\s*(?!\*\*\*)\S+", re.IGNORECASE)
-_WEBHOOK_RE = re.compile(r"webhook_secret(?:\s*[:=]\s*|\s+)?\S*", re.IGNORECASE)
-_WEBHOOK_LEAK_RE = re.compile(r"webhook_secret(?!\*\*\*)\S+", re.IGNORECASE)
+_SECRET_KV_RE = re.compile(
+    r'(?P<prefix>"?(?:webhook_secret|blob_token|access_code|webhook)"?\s*[:=]\s*)'
+    r'(?P<quote>"?)'
+    r'(?P<value>[^"\s,}]*)'
+    r'(?P=quote)',
+    re.IGNORECASE,
+)
+_SECRET_KV_LEAK_RE = re.compile(
+    r'"?(?:webhook_secret|blob_token|access_code|webhook)"?\s*[:=]\s*"?(?!\*\*\*)[^"\s,}]+',
+    re.IGNORECASE,
+)
 _BLOB_RE = re.compile(r"vercel_blob_rw_[A-Za-z0-9_-]+")
 _SERIAL_JSON_RE = re.compile(r'("serial"\s*:\s*")([^"]+)(")')
 _SERIAL_JSON_LEAK_RE = re.compile(r'"serial"\s*:\s*"(?![^"]{0,4}")[^"]{5,}"')
@@ -207,10 +214,14 @@ def collect_redaction_values(
     return unique, unique_serials
 
 
+def _redact_secret_kv(match: re.Match[str]) -> str:
+    quote = match.group("quote")
+    return f"{match.group('prefix')}{quote}***{quote}"
+
+
 def redact_patterns(text: str) -> str:
     text = _BLOB_RE.sub("***", text)
-    text = _ACCESS_CODE_RE.sub(r"\1***", text)
-    text = _WEBHOOK_RE.sub("webhook_secret***", text)
+    text = _SECRET_KV_RE.sub(_redact_secret_kv, text)
     text = _URL_TOKEN_RE.sub(r"\1***", text)
 
     def _serial_json(match: re.Match[str]) -> str:
@@ -617,8 +628,7 @@ def secrets_leaked(report: str, secrets: Sequence[str]) -> list[str]:
         or _NETID_RE.search(scanned)
         or _NETID_FILE_RE.search(scanned)
         or _BLOB_RE.search(scanned)
-        or _ACCESS_CODE_LEAK_RE.search(scanned)
-        or _WEBHOOK_LEAK_RE.search(scanned)
+        or _SECRET_KV_LEAK_RE.search(scanned)
         or _SERIAL_JSON_LEAK_RE.search(scanned)
         or _SERIAL_BARE_RE.search(scanned)
         or _URL_TOKEN_LEAK_RE.search(scanned)
@@ -758,19 +768,27 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         log_path = Path(args.log)
         config_path = Path(args.config)
         loaded, _error = load_config(config_path)
+        if loaded is None:
+            print(f"FAIL self-check: {type(exc).__name__}")
+            print("secrets check: FAIL")
+            return 1
         conn: Optional[sqlite3.Connection] = None
         try:
             if db_path.is_file():
                 conn = connect_readonly(db_path)
-            secrets, serials = collect_redaction_values(loaded or {}, conn)
+            secrets, serials = collect_redaction_values(loaded, conn)
         except sqlite3.Error:
-            secrets, serials = collect_redaction_values(loaded or {}, None)
+            secrets, serials = collect_redaction_values(loaded, None)
         finally:
             if conn is not None:
                 conn.close()
-        looked = db_path if isinstance(exc, sqlite3.Error) or not db_path.is_file() else log_path
         detail = redact_line(f"{type(exc).__name__}: {exc}", secrets, serials)
-        print(f"FAIL self-check: {detail} (looked for {looked})")
+        if isinstance(exc, sqlite3.Error) or not db_path.is_file():
+            print(f"FAIL self-check: {detail} (looked for {db_path})")
+        elif not log_path.is_file():
+            print(f"FAIL self-check: {detail} (looked for {log_path})")
+        else:
+            print(f"FAIL self-check: {detail}")
         print("secrets check: FAIL")
         return 1
     print(format_report(lines))

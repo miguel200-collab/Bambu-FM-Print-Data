@@ -10,6 +10,8 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 import database as db
 from station import self_check
 from station.gcode_archive import RESEARCH_DIRNAME
@@ -530,17 +532,37 @@ def test_invalid_config_skips_logs_and_fails_secrets(tmp_db, tmp_path):
 
 def test_pattern_redaction_without_config_values():
     raw = (
-        f"access_code={FAKE_ACCESS} webhook_secret={FAKE_SECRET} {FAKE_BLOB} "
+        f"access_code={FAKE_ACCESS} webhook_secret={FAKE_SECRET} webhook={FAKE_SECRET} {FAKE_BLOB} "
         f"\"serial\": \"{FAKE_FULL_SERIAL}\" https://example.test/x?t={FAKE_URL_TOKEN} "
-        f"{FAKE_EMAIL} {FAKE_LOG_IP} C:\\prints\\st300\\part.3mf"
+        f"{FAKE_EMAIL} {FAKE_LOG_IP} C:\\prints\\st300\\part.3mf "
+        f'{{"webhook_secret": "{FAKE_SECRET}", "access_code": "{FAKE_ACCESS}", '
+        f'"blob_token": "{FAKE_BLOB}", "webhook": "{FAKE_SECRET}"}}'
     )
     redacted = self_check.redact_line(raw, [], [])
     assert_no_fake_secrets(redacted)
     assert FAKE_SECRET not in redacted
+    assert "webhook_secret" in redacted
+    assert "access_code" in redacted
+    assert "blob_token" in redacted
+    assert "webhook_secret***" not in redacted
     assert "***@***" in redacted
     assert "st300" in redacted
     assert self_check.secrets_leaked(redacted, []) == []
     assert self_check.secrets_leaked(raw, []) != []
+
+
+def test_secrets_scan_flags_json_secret_forms():
+    raw = (
+        f'{{"webhook_secret": "{FAKE_SECRET}", "access_code": "{FAKE_ACCESS}", '
+        f'"blob_token": "{FAKE_BLOB}"}} webhook={FAKE_SECRET}'
+    )
+    assert self_check.secrets_leaked(raw, []) != []
+    redacted = self_check.redact_line(raw, [], [])
+    assert FAKE_SECRET not in redacted
+    assert FAKE_ACCESS not in redacted
+    assert FAKE_BLOB not in redacted
+    assert "webhook_secret" in redacted
+    assert self_check.secrets_leaked(redacted, []) == []
 
 
 def test_forced_exception_redacts_secrets_and_names_db(tmp_db, tmp_path, capsys, monkeypatch):
@@ -567,10 +589,37 @@ def test_forced_exception_redacts_secrets_and_names_db(tmp_db, tmp_path, capsys,
     out = capsys.readouterr().out
     assert code == 1
     assert "RuntimeError" in out
-    assert f"looked for {paths['log']}" in out
+    assert "looked for" not in out
     assert_no_fake_secrets(out)
     assert FAKE_SECRET not in out
     assert "secrets check: FAIL" in out
+
+
+def test_forced_exception_without_config_prints_only_class(tmp_db, tmp_path, capsys, monkeypatch):
+    paths = seed_happy(tmp_db, tmp_path)
+    paths["config"].unlink()
+
+    def boom(**_kwargs):
+        raise RuntimeError(
+            f'{{"webhook_secret": "{FAKE_SECRET}", "access_code": "{FAKE_ACCESS}"}}'
+        )
+
+    monkeypatch.setattr(self_check, "run_checks", boom)
+    code = self_check.main(
+        [
+            "--db",
+            str(tmp_db),
+            "--log",
+            str(paths["log"]),
+            "--config",
+            str(paths["config"]),
+        ]
+    )
+    out = capsys.readouterr().out
+    assert code == 1
+    assert out == "FAIL self-check: RuntimeError\nsecrets check: FAIL\n"
+    assert FAKE_SECRET not in out
+    assert FAKE_ACCESS not in out
 
 
 def test_write_test_on_readonly_db_fails_without_raw_sqlite_error(tmp_db, tmp_path):
@@ -587,6 +636,30 @@ def test_write_test_on_readonly_db_fails_without_raw_sqlite_error(tmp_db, tmp_pa
     assert "attempt to write a readonly database" not in text
     assert FAKE_SECRET not in text
     assert lines[-1] == "secrets check: PASS"
+
+
+def test_nonsqlite_error_does_not_claim_missing_log(tmp_db, tmp_path, capsys, monkeypatch):
+    paths = seed_happy(tmp_db, tmp_path)
+
+    def boom(**_kwargs):
+        raise RuntimeError("synthetic crash")
+
+    monkeypatch.setattr(self_check, "run_checks", boom)
+    code = self_check.main(
+        [
+            "--db",
+            str(tmp_db),
+            "--log",
+            str(paths["log"]),
+            "--config",
+            str(paths["config"]),
+        ]
+    )
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "RuntimeError" in out
+    assert "looked for" not in out
+    assert str(paths["log"]) not in out
 
 
 def test_sqlite_error_handler_looks_for_db(tmp_db, tmp_path, capsys, monkeypatch):
@@ -639,11 +712,32 @@ def test_ip_regex_redacts_address_missing_from_config():
 def test_default_mode_opens_readonly_database(tmp_db, tmp_path):
     paths = seed_happy(tmp_db, tmp_path)
     write_config(paths["config"], paths["inbox"], poll=0)
-    os.chmod(tmp_db, 0o444)
+    conn = self_check.connect_readonly(tmp_db)
     try:
-        lines, code = run(tmp_db, paths)
+        with pytest.raises(sqlite3.Error):
+            conn.execute(
+                "INSERT INTO print_jobs (job_id, printer_serial, printer_ip, start_time) "
+                "VALUES (?, ?, ?, ?)",
+                ("w2-probe", "SELF", "0.0.0.0", iso(NOW)),
+            )
     finally:
-        os.chmod(tmp_db, 0o644)
+        conn.close()
+    leftover = sqlite3.connect(tmp_db)
+    try:
+        found = leftover.execute(
+            "SELECT job_id FROM print_jobs WHERE job_id = ?",
+            ("w2-probe",),
+        ).fetchone()
+    finally:
+        leftover.close()
+    assert found is None
+    json_secrets = f'{{"webhook_secret": "{FAKE_SECRET}", "access_code": "{FAKE_ACCESS}"}}'
+    redacted = self_check.redact_line(json_secrets, [], [])
+    assert FAKE_SECRET not in redacted
+    assert FAKE_ACCESS not in redacted
+    assert "webhook_secret" in redacted
+    assert "access_code" in redacted
+    lines, code = run(tmp_db, paths)
     text = report_text(lines)
     assert "PASS database" in text
     assert "PASS config" in text
