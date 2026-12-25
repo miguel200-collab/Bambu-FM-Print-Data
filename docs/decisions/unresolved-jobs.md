@@ -25,7 +25,7 @@ The station does not poll printers. `web.poll_interval_s` is an optional Blob li
 | --- | --- |
 | `printer_reset_or_new_job` | A later job on the same printer, or the printer reported IDLE, FINISH, FAILED, progress 0, or a different subtask, without a final message for this job. |
 | `station_offline` | A stored heartbeat gap overlaps the open job. |
-| `printer_unreachable` | MQTT is disconnected or the last connect failed. |
+| `printer_unreachable` | MQTT has been disconnected longer than `mqtt_gap_s`. |
 | `mqtt_gap` | The link stayed up, but no printer message arrived for 10 minutes. |
 | `unknown` | None of the above. `unresolved_detail` lists the checks. |
 
@@ -37,7 +37,7 @@ If MQTT later writes FINISH, FAILED, or CANCELED, that final state stays. The un
 
 ## First sweep
 
-The first sweep marks historical open jobs, even if MQTT has not reported a state yet. Rows from before this version usually have no heartbeat or MQTT history, so they land in `printer_reset_or_new_job` when a later job exists, otherwise `unknown`. If a later sweep sees that same job still printing, the unresolved columns are cleared and `final_state` stays NULL.
+The first sweep marks historical open jobs, even if MQTT has not reported a state yet. Rows from before this version usually have no heartbeat or MQTT history, so they land in `printer_reset_or_new_job` when a later job exists, otherwise `unknown`. Those historical marks prefix `unresolved_detail` with `backfill:`. If a later sweep sees that same job still printing, and the printer has not disconnected inside `mqtt_gap_s`, the unresolved reason is cleared and `final_state` stays NULL. The first `unresolved_at` is kept if the job is marked again.
 
 ## Cadence
 

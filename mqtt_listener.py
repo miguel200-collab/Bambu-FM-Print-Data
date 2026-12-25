@@ -17,6 +17,7 @@ import logging
 import queue
 import ssl
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -40,6 +41,7 @@ _TERMINAL_STATES = {"FINISH", "FAILED"}
 # Bambu tray_now: 254 = external / vt_tray, 255 = none loaded.
 _EXTERNAL_TRAY_NOW = 254
 _NO_TRAY_NOW = 255
+_LINK_WRITE_INTERVAL_S = 30.0
 
 
 @dataclass
@@ -111,6 +113,8 @@ class PrinterMonitor:
         # Guards telemetry reads/writes across the MQTT thread vs. the API
         # server thread that calls snapshot() / camera_url().
         self._lock = threading.Lock()
+        self._last_link_write_mono = 0.0
+        self._last_link_connected: Optional[bool] = None
 
         self._client = self._build_client()
 
@@ -176,10 +180,25 @@ class PrinterMonitor:
             return self._camera_url
 
     def _record_link(self, **fields: object) -> None:
+        now = time.monotonic()
+        connected = fields.get("connected")
+        connected_changed = (
+            isinstance(connected, bool) and connected != self._last_link_connected
+        )
+        if (
+            not connected_changed
+            and self._last_link_write_mono
+            and (now - self._last_link_write_mono) < _LINK_WRITE_INTERVAL_S
+        ):
+            return
         try:
             db.record_printer_link(self._serial, **fields)  # type: ignore[arg-type]
         except Exception as exc:  # noqa: BLE001 — link evidence must not stop MQTT
             log.warning("[%s] Printer link record failed: %s", self._name, exc)
+            return
+        self._last_link_write_mono = now
+        if isinstance(connected, bool):
+            self._last_link_connected = connected
 
     # ------------------------------------------------------------------
     # MQTT client construction

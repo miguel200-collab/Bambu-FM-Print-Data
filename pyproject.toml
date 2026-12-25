@@ -41,6 +41,7 @@ module = [
     "station.gcode_features",
     "station.label_notifier",
     "station.matching",
+    "station.self_check",
     "station.unresolved",
 ]
 disallow_any_generics = true

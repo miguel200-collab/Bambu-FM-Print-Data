@@ -155,9 +155,10 @@ CREATE TABLE IF NOT EXISTS file_features (
 
 _CREATE_STATION_RUNTIME = """
 CREATE TABLE IF NOT EXISTS station_runtime (
-    id            INTEGER PRIMARY KEY CHECK (id = 1),
-    started_at    TEXT NOT NULL,
-    last_seen_at  TEXT NOT NULL
+    id               INTEGER PRIMARY KEY CHECK (id = 1),
+    started_at       TEXT NOT NULL,
+    last_seen_at     TEXT NOT NULL,
+    first_started_at TEXT
 );
 """
 
@@ -230,6 +231,9 @@ _COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
         "label_token": "TEXT",
     },
     "file_features": dict(CURATED_COLUMNS),
+    "station_runtime": {
+        "first_started_at": "TEXT",
+    },
 }
 
 _INDEX_MIGRATIONS: tuple[str, ...] = (
@@ -262,6 +266,9 @@ _BACKFILLS: dict[tuple[str, str], str] = {
     ("print_jobs", "audit_selected"):
         "UPDATE print_jobs SET audit_selected = 0 "
         "WHERE final_state IS NOT NULL AND audit_selected IS NULL",
+    ("station_runtime", "first_started_at"):
+        "UPDATE station_runtime SET first_started_at = started_at "
+        "WHERE first_started_at IS NULL",
 }
 
 
@@ -1407,19 +1414,26 @@ def record_station_start(now: Optional[datetime] = None) -> None:
     stamp = _iso_now(now)
     with _connect() as conn:
         row = conn.execute(
-            "SELECT last_seen_at FROM station_runtime WHERE id = 1"
+            "SELECT last_seen_at, first_started_at FROM station_runtime WHERE id = 1"
         ).fetchone()
         if row is not None and row["last_seen_at"] and row["last_seen_at"] < stamp:
             conn.execute(
                 "INSERT INTO station_gaps (gap_start, gap_end) VALUES (?, ?)",
                 (row["last_seen_at"], stamp),
             )
+        first = stamp
+        if row is not None and row["first_started_at"]:
+            first = row["first_started_at"]
         conn.execute(
-            """INSERT INTO station_runtime (id, started_at, last_seen_at)
-               VALUES (1, ?, ?)
+            """INSERT INTO station_runtime (id, started_at, last_seen_at, first_started_at)
+               VALUES (1, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET started_at = excluded.started_at,
-                                            last_seen_at = excluded.last_seen_at""",
-            (stamp, stamp),
+                                            last_seen_at = excluded.last_seen_at,
+                                            first_started_at = COALESCE(
+                                                station_runtime.first_started_at,
+                                                excluded.first_started_at
+                                            )""",
+            (stamp, stamp, first),
         )
 
 
@@ -1428,11 +1442,20 @@ def record_station_heartbeat(now: Optional[datetime] = None) -> None:
     stamp = _iso_now(now)
     with _connect() as conn:
         conn.execute(
-            """INSERT INTO station_runtime (id, started_at, last_seen_at)
-               VALUES (1, ?, ?)
-               ON CONFLICT(id) DO UPDATE SET last_seen_at = excluded.last_seen_at""",
-            (stamp, stamp),
+            """INSERT INTO station_runtime (id, started_at, last_seen_at, first_started_at)
+               VALUES (1, ?, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET last_seen_at = excluded.last_seen_at,
+                                            first_started_at = COALESCE(
+                                                station_runtime.first_started_at,
+                                                excluded.first_started_at
+                                            )""",
+            (stamp, stamp, stamp),
         )
+
+
+def get_station_runtime() -> Optional[sqlite3.Row]:
+    with _connect() as conn:
+        return conn.execute("SELECT * FROM station_runtime WHERE id = 1").fetchone()
 
 
 def list_station_gaps() -> list[sqlite3.Row]:
@@ -1541,7 +1564,7 @@ def clear_job_unresolved(job_id: str) -> bool:
     with _connect() as conn:
         updated = conn.execute(
             """UPDATE print_jobs
-               SET unresolved_reason = NULL, unresolved_detail = NULL, unresolved_at = NULL
+               SET unresolved_reason = NULL, unresolved_detail = NULL
                WHERE job_id = ? AND final_state IS NULL AND unresolved_reason IS NOT NULL""",
             (job_id,),
         ).rowcount
@@ -1555,7 +1578,8 @@ def mark_job_unresolved(
     with _connect() as conn:
         updated = conn.execute(
             """UPDATE print_jobs
-               SET unresolved_reason = ?, unresolved_detail = ?, unresolved_at = ?
+               SET unresolved_reason = ?, unresolved_detail = ?,
+                   unresolved_at = COALESCE(unresolved_at, ?)
                WHERE job_id = ? AND final_state IS NULL AND unresolved_reason IS NULL""",
             (reason, detail, marked_at, job_id),
         ).rowcount

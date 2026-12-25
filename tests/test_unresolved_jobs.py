@@ -106,6 +106,20 @@ def test_printer_unreachable_when_mqtt_is_disconnected(tmp_db):
     open_job()
     db.record_printer_link(
         SERIAL,
+        last_message_at=iso(NOW - timedelta(minutes=12)),
+        last_disconnect_at=iso(NOW - timedelta(minutes=11)),
+        connected=False,
+        last_gcode_state="RUNNING",
+        last_error="disconnect",
+    )
+    sweep()
+    assert db.get_job("job-open")["unresolved_reason"] == "printer_unreachable"
+
+
+def test_printer_unreachable_waits_until_disconnect_exceeds_mqtt_gap(tmp_db):
+    open_job()
+    db.record_printer_link(
+        SERIAL,
         last_message_at=iso(NOW - timedelta(minutes=2)),
         last_disconnect_at=iso(NOW - timedelta(minutes=1)),
         connected=False,
@@ -113,7 +127,87 @@ def test_printer_unreachable_when_mqtt_is_disconnected(tmp_db):
         last_error="disconnect",
     )
     sweep()
-    assert db.get_job("job-open")["unresolved_reason"] == "printer_unreachable"
+    row = db.get_job("job-open")
+    assert row["unresolved_reason"] != "printer_unreachable"
+    assert row["final_state"] is None
+
+
+def test_idle_at_nonzero_percent_is_printer_reset(tmp_db):
+    open_job()
+    db.record_printer_link(
+        SERIAL,
+        last_message_at=iso(NOW - timedelta(minutes=1)),
+        connected=True,
+        last_gcode_state="IDLE",
+        last_mc_percent=42,
+    )
+    sweep()
+    assert db.get_job("job-open")["unresolved_reason"] == "printer_reset_or_new_job"
+
+
+def test_backfill_prefix_for_jobs_before_first_start(tmp_db):
+    db.record_station_start(NOW - timedelta(hours=1))
+    open_job()
+    sweep()
+    detail = db.get_job("job-open")["unresolved_detail"]
+    assert detail.startswith("backfill:")
+    assert db.get_job("job-open")["final_state"] is None
+
+
+def test_alternating_ticks_keep_first_unresolved_at(tmp_db):
+    open_job()
+    db.record_printer_link(
+        SERIAL,
+        last_message_at=iso(NOW - timedelta(minutes=2)),
+        last_disconnect_at=iso(NOW - timedelta(minutes=1)),
+        connected=False,
+        last_gcode_state="RUNNING",
+        last_subtask_name="ab123_benchy",
+        last_mc_percent=40,
+        last_error="disconnect",
+    )
+    sweep()
+    first = db.get_job("job-open")
+    assert first["unresolved_reason"] is not None
+    first_at = first["unresolved_at"]
+    live_running = {
+        SERIAL: {
+            "serial": SERIAL,
+            "connected": True,
+            "state": "RUNNING",
+            "subtask_name": "ab123_benchy",
+            "mc_percent": 40,
+        }
+    }
+    for tick in range(10):
+        if tick % 2 == 0:
+            db.record_printer_link(
+                SERIAL,
+                last_message_at=iso(NOW - timedelta(seconds=30)),
+                last_connect_at=iso(NOW - timedelta(seconds=20)),
+                connected=True,
+                last_gcode_state="RUNNING",
+                last_subtask_name="ab123_benchy",
+                last_mc_percent=40,
+                last_error="",
+            )
+            sweep(live_by_serial=live_running)
+        else:
+            db.record_printer_link(
+                SERIAL,
+                last_message_at=iso(NOW - timedelta(seconds=10)),
+                last_disconnect_at=iso(NOW - timedelta(seconds=5)),
+                connected=False,
+                last_gcode_state="RUNNING",
+                last_subtask_name="ab123_benchy",
+                last_mc_percent=40,
+                last_error="disconnect",
+            )
+            sweep()
+        row = db.get_job("job-open")
+        assert row["unresolved_at"] == first_at
+        assert row["unresolved_reason"] is not None
+        assert row["final_state"] is None
 
 
 def test_active_print_past_threshold_is_not_marked(tmp_db):
