@@ -233,10 +233,12 @@ def label(c, **over):
 
 def test_label_fails_closed_and_requires_key(seeded):
     assert make_client(secret=None).post("/api/label-webhook", json={
-        "job_id": "job-1", "outcome": "failed", "netid": "ab123"}).status_code == 503
+        "job_id": "job-1", "outcome": "failed", "netid": "ab123",
+        "cancel_reason": "nope"}).status_code == 503
     c = make_client()
     assert c.post("/api/label-webhook", json={"job_id": "job-1", "outcome": "failed",
-                                              "netid": "ab123"}).status_code == 401
+                                              "netid": "ab123",
+                                              "cancel_reason": "nope"}).status_code == 401
     assert db.get_job("job-1")["user_label"] is None
 
 
@@ -256,6 +258,7 @@ def test_label_ambiguous_match_is_409_and_writes_nothing(tmp_db):
         "source": "web",
         "netid": "cd456",
         "label_token": token,
+        "cancel_reason": "nope",
     })
     assert r.status_code == 409
     assert db.get_job("job-amb")["user_label"] is None
@@ -283,12 +286,12 @@ def test_label_netid_matching_is_case_insensitive(seeded):
 
 def test_label_rejects_someone_elses_print(seeded):
     c = make_client()
-    assert label(c, netid="cd456").status_code == 403
+    assert label(c, netid="cd456", cancel_reason="nope").status_code == 403
     assert db.get_job("job-1")["user_label"] is None
 
 
 def test_label_web_requires_netid(seeded):
-    assert label(make_client(), netid=None).status_code == 400
+    assert label(make_client(), netid=None, cancel_reason="nope").status_code == 400
 
 
 def test_label_web_requires_label_token(seeded):
@@ -305,7 +308,7 @@ def test_label_web_requires_label_token(seeded):
 
 def test_label_rejects_wrong_label_token(seeded):
     c = make_client()
-    assert label(c, label_token="not-the-real-token").status_code == 403
+    assert label(c, label_token="not-the-real-token", cancel_reason="nope").status_code == 403
 
 
 def test_label_unknown_job_404(seeded):
@@ -324,7 +327,8 @@ def test_label_window_closed_410(seeded):
     token = db.ensure_label_token("u1")
     r = c.post("/api/label-webhook", headers=KEY, json={
         "job_id": "job-1", "outcome": "failed", "source": "web", "netid": "ab123",
-        "label_token": token})
+        "label_token": token,
+        "cancel_reason": "nope"})
     assert r.status_code == 410
     assert db.get_job("job-1")["user_label"] is None
 
@@ -374,6 +378,7 @@ def test_personal_label_rejects_other_netid(seeded):
         "outcome": "failed",
         "source": "personal",
         "netid": "cd456",
+        "cancel_reason": "nope",
     })
     assert r.status_code == 403
 

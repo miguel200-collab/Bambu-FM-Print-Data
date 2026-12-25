@@ -78,4 +78,50 @@ describe("LabelPrints cancel reason submit", () => {
       });
     });
   });
+
+  it("does not save when an arrow key moves the cancel-reason focus", async () => {
+    render(<LabelPrints />);
+    fireEvent.change(screen.getByLabelText("NetID"), { target: { value: "ab123" } });
+    fireEvent.click(screen.getByRole("button", { name: /show my prints/i }));
+    await screen.findByText("ab123_bracket.gcode.3mf");
+
+    fireEvent.click(screen.getByRole("button", { name: /print failed/i }));
+    const first = screen.getByRole("radio", { name: "spaghetti/detached" });
+    fireEvent.keyDown(first, { key: "ArrowRight" });
+
+    const calls = vi.mocked(fetch).mock.calls.filter(([url, init]) => {
+      return String(url) === "/api/label" && init?.method === "POST";
+    });
+    expect(calls.length).toBe(0);
+  });
+
+  it("saves the focused cancel reason on Space or Enter", async () => {
+    render(<LabelPrints />);
+    fireEvent.change(screen.getByLabelText("NetID"), { target: { value: "ab123" } });
+    fireEvent.click(screen.getByRole("button", { name: /show my prints/i }));
+    await screen.findByText("ab123_bracket.gcode.3mf");
+
+    fireEvent.click(screen.getByRole("button", { name: /print failed/i }));
+    fireEvent.keyDown(screen.getByRole("radio", { name: "spaghetti/detached" }), {
+      key: "ArrowRight",
+    });
+    expect(
+      vi.mocked(fetch).mock.calls.filter(([url, init]) => {
+        return String(url) === "/api/label" && init?.method === "POST";
+      }).length,
+    ).toBe(0);
+    fireEvent.keyDown(screen.getByRole("radio", { name: "warping" }), { key: "Enter" });
+
+    await waitFor(() => {
+      const calls = vi.mocked(fetch).mock.calls.filter(([url, init]) => {
+        return String(url) === "/api/label" && init?.method === "POST";
+      });
+      expect(calls.length).toBe(1);
+      expect(JSON.parse(String(calls[0][1]?.body))).toMatchObject({
+        job_id: JOB,
+        outcome: "failed",
+        cancel_reason: "warping",
+      });
+    });
+  });
 });

@@ -441,6 +441,14 @@ def main() -> None:
             monitor.start()
             monitors.append(monitor)
 
+    labels_cfg = full_config.get("labels", {}) or {}
+    raw_rate = labels_cfg.get("audit_rate", db.DEFAULT_AUDIT_RATE)
+    try:
+        db.set_audit_rate(float(raw_rate))
+    except (TypeError, ValueError):
+        db.set_audit_rate(db.DEFAULT_AUDIT_RATE)
+    db.select_pending_audits()
+
     # Start the optional station services (FastAPI status/camera/label server +
     # the Vercel Blob file watcher). No-ops if the "web" section is absent.
     services = _start_station_services(monitors, full_config)

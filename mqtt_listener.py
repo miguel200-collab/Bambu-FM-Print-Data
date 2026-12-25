@@ -393,6 +393,10 @@ class PrinterMonitor:
             db.fill_declared_job_fields(job_id)
         except Exception as exc:  # noqa: BLE001
             log.warning("[%s] Declared job fields failed at job end: %s", self._name, exc)
+        try:
+            db.maybe_select_for_audit(job_id)
+        except Exception as exc:  # noqa: BLE001 — audit pick must not drop the end row
+            log.warning("[%s] Audit selection failed: %s", self._name, exc)
 
         self._event_queue.put(PrintEndEvent(
             job_id=job_id,
