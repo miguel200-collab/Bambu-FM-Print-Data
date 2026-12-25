@@ -2,6 +2,29 @@
 
 Station self-check for the Jan 3 test print. Miguel runs `python -m station.self_check` on the Windows station laptop and pastes the PASS/WARN/FAIL report into chat. Branch from `main` at `96a7aaa`. Do not merge from this note, and do not deploy or publish. Vercel is deployed manually on Jan 3.
 
+## Snapshots
+
+Snapshots, end progress, error codes, popups, and reprints may be used to MAKE labels but must never be used as predictor features. Predictor features are pre-print only.
+
+- **Capture** (`station/snapshots.py`, `mqtt_listener.py`): station-only JPEGs saved at `<dir>/<job_id>/<trigger>.jpg` for three triggers per job via a single non-blocking worker thread calling `station.camera.fetch_snapshot`:
+  - `first_layer`: `print.layer_num` transitions `1 -> >=2` (fallback timer `fallback_first_layer_minutes` after entering `RUNNING` if `layer_num` is never reported).
+  - `mid`: first progress report with `mc_percent >= mid_percent`.
+  - `end`: immediately on `FINISH`, `FAILED`, or `CANCELED` before live telemetry is cleared.
+  - Rows live in `job_snapshots` (`UNIQUE(job_id, trigger)`, `status` in `ok`/`failed`/`deleted`); `print_jobs` adds `layer_num_at_end` and `total_layer_num`.
+- **Config** (`config.json.template`): optional `snapshots` block, **off by default** (`enabled: false`, `dir: "snapshots"` next to DB, `retention_days: 365`, `fallback_first_layer_minutes: 5`, `mid_percent: 50`). Missing block = disabled. `dir` must be a dedicated subfolder inside the DB folder (never a symlink, never overlapping `web.inbox_dir` or the repo root).
+- **Retention & `self_check`**: cleanup runs at startup and at most once per 24 h, deleting only expired `.jpg` files inside the resolved snapshot dir without following symlinks and reconciling missing `ok` rows to `deleted` (never flipping `failed` rows). `python -m station.self_check` stays read-only (`os.access`, redacted): disabled = `INFO` (exit 0 unaffected); enabled = `WARN` only with `>= 3` attempts in 24 h and either `ok=0` or `failed > 25%`.
+- **Offline export & `model_labels`**: `python analysis/snapshot_export.py --db <path> --out <manifest.jsonl> [--since <iso-ts>] [--snapshot-dir <dir>]` makes zero network calls, opens SQLite read-only (`?mode=ro`), and builds every JSONL row through the deny-by-default `OUTPUT_SCHEMA` (no names, NetIDs, raw filenames, or full serials; serial-prefix `printer_model` only; `file_features` kept separate). Note (LOW-20): a read-only open can create `-wal`/`-shm` files next to a WAL DB, while the DB bytes stay unchanged. Model labels live in `model_labels` (`success`, `real_failure`, `cancel_no_failure`, `unclear`, confidence `[0, 1]` rejecting NaN/Inf) and never write `print_jobs.user_label`.
+- **Manual station checks after Jan 3**:
+  - Enable `snapshots.enabled: true` and restart `MakerLabStation`: `self_check` shows snapshots enabled, exit 0.
+  - Test print on an X1C, the H2S, and the X2D: `first_layer.jpg`, `mid.jpg`, and `end.jpg` exist and there are 3 `ok` rows per job.
+  - Mid-print cancel: `end.jpg` exists.
+  - Restart while `RUNNING` and while `PAUSED` (with an open job): same `job_id`, no duplicate rows.
+  - Restart while `PAUSED` with no open job, then resume: expect 0 rows before and exactly 1 after.
+  - `python -m station.self_check`: `PASS`/`INFO` with exit 0, or a clear `WARN` with exit 1.
+  - Expired `.jpg` planted and station restarted: the file is deleted and its row is marked `deleted`.
+  - NSSM service account permissions: it can read and write the `snapshots` folder, and rows stay `ok` after cleanup.
+  - Log grep (`makerlab.log`): no secrets, IPs, serials, access codes, camera URLs, or NetIDs.
+
 ## Self-check
 
 `python -m station.self_check` is read-only. It checks the latest research archive hash, job-end actuals, stored cancel reasons, heartbeat and printer_link freshness, recent `makerlab.log` errors, audit/unresolved counts, and a secrets redaction pass. `--write-test` writes a cancel reason inside a transaction that rolls back. See `docs/decisions/station-self-check.md`.

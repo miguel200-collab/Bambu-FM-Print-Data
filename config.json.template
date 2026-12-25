@@ -52,5 +52,12 @@
   "backup": {
     "dest": "C:\\Users\\YOU\\OneDrive\\BambuBackups",
     "keep_days": 30
+  },
+  "snapshots": {
+    "enabled": false,
+    "dir": "snapshots",
+    "retention_days": 365,
+    "fallback_first_layer_minutes": 5,
+    "mid_percent": 50
   }
 }

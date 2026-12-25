@@ -19,21 +19,26 @@ import ssl
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Optional, cast
+from typing import Optional, Protocol, cast
 
 import paho.mqtt.client as mqtt
 
 import database as db
+from station.snapshots import SnapshotConfig, SnapshotRequest, SnapshotWorker
 
 log = logging.getLogger(__name__)
 
 # States that mean "a print is actively in progress"
 _ACTIVE_STATES = {"RUNNING", "PREPARE"}
 
+# Paused-equivalent states (re-attachable on restart, resumable to RUNNING)
+_PAUSED_STATES = {"PAUSE", "PAUSED"}
+
 # States where Bambu mc_percent / mc_remaining_time apply to the current job
-_PROGRESS_STATES = _ACTIVE_STATES | {"PAUSE"}
+_PROGRESS_STATES = _ACTIVE_STATES | _PAUSED_STATES
 
 # States that mean "the print job has ended"
 _TERMINAL_STATES = {"FINISH", "FAILED"}
@@ -42,6 +47,11 @@ _TERMINAL_STATES = {"FINISH", "FAILED"}
 _EXTERNAL_TRAY_NOW = 254
 _NO_TRAY_NOW = 255
 _LINK_WRITE_INTERVAL_S = 30.0
+
+
+class _CancellableTimer(Protocol):
+    def start(self) -> None: ...
+    def cancel(self) -> None: ...
 
 
 @dataclass
@@ -76,12 +86,25 @@ class PrinterMonitor:
         access_code: str,
         name: str,
         event_queue: queue.Queue,
+        *,
+        snapshot_worker: Optional[SnapshotWorker] = None,
+        snapshot_config: Optional[SnapshotConfig] = None,
+        timer_factory: Optional[Callable[[float, Callable[[], None]], _CancellableTimer]] = None,
     ) -> None:
         self._hostname = hostname
         self._serial = serial
         self._access_code = access_code
         self._name = name
         self._event_queue = event_queue
+        self._snapshot_worker = snapshot_worker
+        self._snapshot_config = (
+            snapshot_config
+            if snapshot_config is not None
+            else (snapshot_worker.config if snapshot_worker is not None else SnapshotConfig())
+        )
+        self._timer_factory: Callable[[float, Callable[[], None]], _CancellableTimer] = (
+            timer_factory if timer_factory is not None else _default_timer
+        )
 
         # State-machine tracking (mutated only inside MQTT callbacks)
         self._last_state: Optional[str] = None
@@ -105,6 +128,14 @@ class PrinterMonitor:
         # after FINISH/FAILED/IDLE clears the live snapshot fields.
         self._job_mc_percent: Optional[int] = None
         self._end_report_mc_percent: Optional[int] = None
+        self._layer_num: Optional[int] = None
+        self._last_layer_num: Optional[int] = None
+        self._job_layer_num: Optional[int] = None
+        self._end_report_layer_num: Optional[int] = None
+        self._total_layer_num: Optional[int] = None
+        self._saw_layer_num: bool = False
+        self._triggered_snapshots: set[str] = set()
+        self._first_layer_timer: Optional[_CancellableTimer] = None
         self._loaded_filament_type: Optional[str] = None
         self._loaded_filament_reason: Optional[str] = None
         # Camera JPEG URL reported by the printer (from the ipcam topic).
@@ -131,6 +162,7 @@ class PrinterMonitor:
     def stop(self) -> None:
         """Gracefully stop the background loop and disconnect."""
         log.info("[%s] Stopping monitor.", self._name)
+        self._cancel_first_layer_timer()
         self._client.loop_stop()
         self._client.disconnect()
 
@@ -149,6 +181,12 @@ class PrinterMonitor:
     @property
     def hostname(self) -> str:
         return self._hostname
+
+    @property
+    def baselined(self) -> bool:
+        """True once the monitor has processed its first gcode_state report."""
+        with self._lock:
+            return self._baselined
 
     def snapshot(self) -> dict:
         """
@@ -289,7 +327,7 @@ class PrinterMonitor:
             return
 
         try:
-            self._update_telemetry(print_data)
+            prev_layer, new_layer = self._update_telemetry(print_data)
         except Exception as exc:  # noqa: BLE001 — a bad report must not stop the MQTT loop
             log.warning("[%s] Ignoring printer telemetry after error: %s", self._name, exc)
             return
@@ -308,6 +346,7 @@ class PrinterMonitor:
 
         new_state_raw = print_data.get("gcode_state")
         if not isinstance(new_state_raw, str) or not new_state_raw:
+            self._evaluate_active_snapshot_triggers(prev_layer, new_layer)
             return
         new_state = new_state_raw
 
@@ -320,19 +359,27 @@ class PrinterMonitor:
         if not self._baselined:
             self._baselined = True
             self._last_state = new_state
-            if new_state in _ACTIVE_STATES:
+            if new_state in _PROGRESS_STATES:
+                allow_create = new_state in _ACTIVE_STATES
                 log.info("[%s] Baseline state %s — print already in progress.", self._name, new_state)
-                self._on_print_start()
+                self._on_print_start(is_baseline=True, allow_create=allow_create)
+                if self._current_job_id is not None:
+                    self._maybe_start_first_layer_timer(new_state)
+                    self._evaluate_active_snapshot_triggers(prev_layer, new_layer)
             else:
                 log.info("[%s] Baseline state %s — idle, no action.", self._name, new_state)
             return
 
         if new_state == self._last_state:
+            self._evaluate_active_snapshot_triggers(prev_layer, new_layer)
             return
 
         log.info("[%s] State transition: %s → %s", self._name, self._last_state, new_state)
         self._handle_state_transition(new_state)
         self._last_state = new_state
+        if self._current_job_id is not None and new_state in _PROGRESS_STATES:
+            self._maybe_start_first_layer_timer(new_state)
+            self._evaluate_active_snapshot_triggers(prev_layer, new_layer)
 
     # ------------------------------------------------------------------
     # State machine
@@ -346,7 +393,7 @@ class PrinterMonitor:
         # created a second job row and orphaned the first (never ended/labeled).
         # Only a job we are actually tracking can be resumed; RUNNING -> IDLE ->
         # RUNNING (no PAUSE) is still a new print.
-        resuming = self._last_state == "PAUSE" and self._current_job_id is not None
+        resuming = self._last_state in _PAUSED_STATES and self._current_job_id is not None
         if resuming and new_state in _ACTIVE_STATES:
             log.info("[%s] Print resumed after pause (job %s).", self._name, self._current_job_id)
         elif entering_active:
@@ -366,13 +413,55 @@ class PrinterMonitor:
             # An aborted Bambu print returns to IDLE rather than FAILED.
             self._on_print_end("CANCELED")
 
-    def _on_print_start(self) -> None:
+    def _on_print_start(self, *, is_baseline: bool = False, allow_create: bool = True) -> None:
+        self._cancel_first_layer_timer()
+        reattached = None
+        if is_baseline:
+            try:
+                reattached = db.find_reattachable_open_job(self._serial, self._subtask_name)
+            except Exception as exc:  # noqa: BLE001 — fallback to new job row
+                log.warning("[%s] Open job lookup failed on baseline: %s", self._name, exc)
+
+        if reattached is not None:
+            self._current_job_id = str(reattached["job_id"])
+            try:
+                existing_triggers = db.snapshot_triggers_for_job(self._current_job_id)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("[%s] Loading existing snapshot triggers failed: %s", self._name, exc)
+                existing_triggers = set()
+            with self._lock:
+                self._triggered_snapshots = set(existing_triggers)
+                self._job_mc_percent = self._mc_percent
+                self._end_report_mc_percent = None
+                self._job_layer_num = self._layer_num
+                self._end_report_layer_num = None
+                self._last_layer_num = self._layer_num
+                self._saw_layer_num = self._layer_num is not None
+            log.info(
+                "[%s] Re-attached open job: %s  existing_snapshots=%d",
+                self._name, self._current_job_id, len(existing_triggers),
+            )
+            return
+
+        if not allow_create:
+            log.info(
+                "[%s] Paused baseline with no matching open job — tracking state only.",
+                self._name,
+            )
+            return
+
         self._current_job_id = str(uuid.uuid4())
         self._print_error = None  # reset per-job error tracking
         # Telemetry for this start report already ran, so keep any progress and
         # loaded filament resolved from that message.
-        self._job_mc_percent = self._mc_percent
-        self._end_report_mc_percent = None
+        with self._lock:
+            self._triggered_snapshots = set()
+            self._job_mc_percent = self._mc_percent
+            self._end_report_mc_percent = None
+            self._job_layer_num = self._layer_num
+            self._end_report_layer_num = None
+            self._last_layer_num = self._layer_num
+            self._saw_layer_num = self._layer_num is not None
         now = datetime.now(timezone.utc).isoformat()
         log.info("[%s] Job started: %s  file=%s", self._name, self._current_job_id, self._subtask_name)
 
@@ -399,6 +488,29 @@ class PrinterMonitor:
     def _on_print_end(self, final_state: str) -> None:
         now = datetime.now(timezone.utc).isoformat()
         job_id = cast(str, self._current_job_id)
+        self._cancel_first_layer_timer()
+        with self._lock:
+            progress = (
+                self._end_report_mc_percent
+                if self._end_report_mc_percent is not None
+                else self._job_mc_percent
+            )
+            layer_at_end = (
+                self._end_report_layer_num
+                if self._end_report_layer_num is not None
+                else self._job_layer_num
+            )
+            total_layers = self._total_layer_num
+        # Capture the end snapshot immediately before any audit/archive work or
+        # clearing live telemetry.
+        self._enqueue_snapshot(
+            job_id=job_id,
+            trigger="end",
+            layer_num=layer_at_end,
+            mc_percent=progress,
+            gcode_state=final_state,
+            requested_at=now,
+        )
         log.info("[%s] Job ended: %s  state=%s  file=%s", self._name, job_id, final_state, self._subtask_name)
 
         db.update_job_end(
@@ -412,16 +524,11 @@ class PrinterMonitor:
             filament_type=self._filament_type,
             print_error=self._print_error,
         )
-        progress = (
-            self._end_report_mc_percent
-            if self._end_report_mc_percent is not None
-            else self._job_mc_percent
-        )
         actual_serial = self._serial if isinstance(self._serial, str) and self._serial else None
         actual_filament = self._loaded_filament_type
         log.info(
-            "[%s] Job %s end actuals: progress=%s serial=%s filament=%s (%s)",
-            self._name, job_id, progress, actual_serial, actual_filament,
+            "[%s] Job %s end actuals: progress=%s layer=%s/%s serial=%s filament=%s (%s)",
+            self._name, job_id, progress, layer_at_end, total_layers, actual_serial, actual_filament,
             self._loaded_filament_reason or "no loaded tray resolved",
         )
         try:
@@ -430,6 +537,8 @@ class PrinterMonitor:
                 progress_pct_at_end=progress,
                 actual_printer_serial=actual_serial,
                 actual_filament_type=actual_filament,
+                layer_num_at_end=layer_at_end,
+                total_layer_num=total_layers,
             )
         except Exception as exc:  # noqa: BLE001 — actuals must not drop the end row
             log.warning("[%s] Recording job-end actuals failed: %s", self._name, exc)
@@ -453,26 +562,172 @@ class PrinterMonitor:
             final_state=final_state,
         ))
 
-        self._current_job_id = None
-        self._job_mc_percent = None
-        self._end_report_mc_percent = None
-        self._loaded_filament_type = None
-        self._loaded_filament_reason = None
+        with self._lock:
+            self._current_job_id = None
+            self._job_mc_percent = None
+            self._end_report_mc_percent = None
+            self._layer_num = None
+            self._last_layer_num = None
+            self._job_layer_num = None
+            self._end_report_layer_num = None
+            self._total_layer_num = None
+            self._saw_layer_num = False
+            self._triggered_snapshots = set()
+            self._loaded_filament_type = None
+            self._loaded_filament_reason = None
+
+    # ------------------------------------------------------------------
+    # Snapshot triggers (non-blocking; work happens in SnapshotWorker)
+    # ------------------------------------------------------------------
+
+    def _snapshots_enabled(self) -> bool:
+        return self._snapshot_worker is not None and self._snapshot_config.enabled
+
+    def _cancel_first_layer_timer(self) -> None:
+        with self._lock:
+            timer = self._first_layer_timer
+            self._first_layer_timer = None
+        if timer is not None:
+            timer.cancel()
+
+    def _maybe_start_first_layer_timer(self, state: str) -> None:
+        if not self._snapshots_enabled():
+            return
+        if state != "RUNNING":
+            return
+        with self._lock:
+            job_id = self._current_job_id
+            if (
+                job_id is None
+                or self._saw_layer_num
+                or "first_layer" in self._triggered_snapshots
+                or self._first_layer_timer is not None
+            ):
+                return
+            delay_s = max(0.0, float(self._snapshot_config.fallback_first_layer_minutes) * 60.0)
+            timer = self._timer_factory(delay_s, lambda: self._on_first_layer_fallback(job_id))
+            self._first_layer_timer = timer
+        timer.start()
+
+    def _on_first_layer_fallback(self, expected_job_id: str) -> None:
+        if not self._snapshots_enabled():
+            return
+        with self._lock:
+            self._first_layer_timer = None
+            if (
+                self._current_job_id != expected_job_id
+                or self._saw_layer_num
+                or "first_layer" in self._triggered_snapshots
+            ):
+                return
+            layer_num = self._job_layer_num
+            mc_percent = self._job_mc_percent
+            gcode_state = self._gcode_state
+        self._enqueue_snapshot(
+            job_id=expected_job_id,
+            trigger="first_layer",
+            layer_num=layer_num,
+            mc_percent=mc_percent,
+            gcode_state=gcode_state,
+            requested_at=datetime.now(timezone.utc).isoformat(),
+        )
+
+    def _evaluate_active_snapshot_triggers(
+        self, prev_layer: Optional[int], new_layer: Optional[int]
+    ) -> None:
+        if not self._snapshots_enabled():
+            return
+        with self._lock:
+            job_id = self._current_job_id
+            state = (self._gcode_state or "").upper()
+            if job_id is None or state not in _PROGRESS_STATES:
+                return
+            mc_percent = self._job_mc_percent
+            job_layer = self._job_layer_num
+            raw_state = self._gcode_state
+            mid_threshold = self._snapshot_config.mid_percent
+            fire_first_layer = (
+                prev_layer == 1
+                and new_layer is not None
+                and new_layer >= 2
+                and "first_layer" not in self._triggered_snapshots
+            )
+            fire_mid = (
+                mc_percent is not None
+                and mc_percent >= mid_threshold
+                and "mid" not in self._triggered_snapshots
+            )
+        now_iso = datetime.now(timezone.utc).isoformat()
+        if fire_first_layer:
+            self._cancel_first_layer_timer()
+            self._enqueue_snapshot(
+                job_id=job_id,
+                trigger="first_layer",
+                layer_num=new_layer,
+                mc_percent=mc_percent,
+                gcode_state=raw_state,
+                requested_at=now_iso,
+            )
+        if fire_mid:
+            self._enqueue_snapshot(
+                job_id=job_id,
+                trigger="mid",
+                layer_num=job_layer,
+                mc_percent=mc_percent,
+                gcode_state=raw_state,
+                requested_at=now_iso,
+            )
+
+    def _enqueue_snapshot(
+        self,
+        *,
+        job_id: str,
+        trigger: str,
+        layer_num: Optional[int],
+        mc_percent: Optional[int],
+        gcode_state: Optional[str],
+        requested_at: str,
+    ) -> None:
+        worker = self._snapshot_worker
+        if worker is None or not self._snapshot_config.enabled:
+            return
+        with self._lock:
+            if trigger in self._triggered_snapshots:
+                return
+            self._triggered_snapshots.add(trigger)
+            camera_url = self._camera_url
+        req = SnapshotRequest(
+            job_id=job_id,
+            trigger=trigger,
+            printer_ip=self._hostname,
+            access_code=self._access_code,
+            camera_url=camera_url,
+            layer_num=layer_num,
+            mc_percent=mc_percent,
+            gcode_state=gcode_state,
+            requested_at=requested_at,
+        )
+        worker.enqueue(req)
 
     # ------------------------------------------------------------------
     # Telemetry helpers
     # ------------------------------------------------------------------
 
-    def _update_telemetry(self, print_data: dict) -> None:
+    def _update_telemetry(self, print_data: dict) -> tuple[Optional[int], Optional[int]]:
         """
         Accumulate the latest telemetry values from an incoming message.
         Only overwrites a field when the new value is non-empty/non-None.
+
+        Returns ``(prev_layer_num, new_layer_num)`` for snapshot trigger checks.
         """
         def _pick(key: str) -> Optional[str]:
             val = print_data.get(key)
             return val if val else None
 
         with self._lock:
+            prev_layer = self._last_layer_num
+            new_layer: Optional[int] = None
+
             if _pick("subtask_name"):
                 self._subtask_name = _pick("subtask_name")
             if _pick("gcode_file"):
@@ -485,6 +740,8 @@ class PrinterMonitor:
             state_raw = print_data.get("gcode_state", self._gcode_state)
             state = state_raw.upper() if isinstance(state_raw, str) else ""
             pct = self._parse_mc_percent(print_data.get("mc_percent"))
+            layer = self._parse_layer_num(print_data.get("layer_num"))
+            total_layer = self._parse_layer_num(print_data.get("total_layer_num"))
             if state in _PROGRESS_STATES:
                 if pct is not None:
                     self._mc_percent = pct
@@ -492,11 +749,23 @@ class PrinterMonitor:
                 remaining = self._parse_mc_remaining_minutes(print_data.get("mc_remaining_time"))
                 if remaining is not None:
                     self._mc_remaining_minutes = remaining
+                if layer is not None:
+                    self._layer_num = layer
+                    self._job_layer_num = layer
+                    self._last_layer_num = layer
+                    self._saw_layer_num = True
+                    new_layer = layer
+                if total_layer is not None:
+                    self._total_layer_num = total_layer
             else:
                 self._mc_percent = None
                 self._mc_remaining_minutes = None
                 if pct is not None and self._current_job_id:
                     self._end_report_mc_percent = pct
+                if layer is not None and self._current_job_id:
+                    self._end_report_layer_num = layer
+                if total_layer is not None and self._current_job_id:
+                    self._total_layer_num = total_layer
 
             # Capture a non-zero print_error so a future team can see why a job failed.
             err = print_data.get("print_error")
@@ -512,6 +781,15 @@ class PrinterMonitor:
             if loaded:
                 self._loaded_filament_type = loaded
                 self._loaded_filament_reason = reason
+
+            return prev_layer, new_layer
+
+    @staticmethod
+    def _parse_layer_num(raw: object) -> Optional[int]:
+        val = PrinterMonitor._parse_mc_number(raw)
+        if val is None or val < 0:
+            return None
+        return val
 
     @staticmethod
     def _parse_mc_number(raw: object) -> Optional[int]:
@@ -672,3 +950,9 @@ class PrinterMonitor:
         })
         client.publish(topic, payload, qos=0)
         log.debug("[%s] pushall sent.", self._name)
+
+
+def _default_timer(delay_s: float, callback: Callable[[], None]) -> _CancellableTimer:
+    timer = threading.Timer(delay_s, callback)
+    timer.daemon = True
+    return timer

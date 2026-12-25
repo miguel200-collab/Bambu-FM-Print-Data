@@ -14,7 +14,9 @@ from station.matching import parse_ts
 
 DEFAULT_UNRESOLVED_AFTER_S = 24 * 3600
 DEFAULT_MQTT_GAP_S = 10 * 60
-ACTIVE_STATES = frozenset({"PREPARE", "RUNNING", "PAUSE"})
+DEFAULT_SWEEP_GRACE_S = 120.0
+REATTACH_MAX_AGE_S = 48 * 3600
+ACTIVE_STATES = frozenset({"PREPARE", "RUNNING", "PAUSE", "PAUSED"})
 IDLE_STATES = frozenset({"IDLE", "FINISH", "FAILED"})
 
 REASON_PRINTER_RESET = "printer_reset_or_new_job"
@@ -245,18 +247,37 @@ def _recent_disconnect(
     return (now - last_disconnect).total_seconds() <= mqtt_gap_s
 
 
+def _started_at() -> Optional[datetime]:
+    row = db.get_station_runtime()
+    if row is None or not row["started_at"]:
+        return None
+    raw = row["started_at"]
+    return _aware(parse_ts(raw if isinstance(raw, str) else None))
+
+
 def sweep_unresolved_jobs(
     *,
     now: Optional[datetime] = None,
     threshold_s: float = DEFAULT_UNRESOLVED_AFTER_S,
     live_by_serial: Optional[Mapping[str, Mapping[str, Any]]] = None,
     mqtt_gap_s: float = DEFAULT_MQTT_GAP_S,
+    startup_at: Optional[datetime] = None,
+    grace_s: float = DEFAULT_SWEEP_GRACE_S,
 ) -> int:
-    """Mark stale open jobs. Safe to rerun. Does not mark active prints."""
+    """Mark stale open jobs. Safe to rerun. Does not mark active prints.
+
+    Defers sweeping re-attachable open jobs (latest row on the printer and
+    <= 48 h old) while a live monitor has not yet processed its first MQTT
+    status message and the startup grace window has not expired.
+    """
     now = _aware(now) or datetime.now(timezone.utc)
     live_by_serial = live_by_serial or {}
     gaps = _gap_pairs()
     first_started = _first_started_at()
+    ref_start = _aware(startup_at) or _started_at()
+    grace_active = grace_s > 0 and (
+        ref_start is None or (now - ref_start).total_seconds() < grace_s
+    )
     marked = 0
     stamp = now.isoformat()
     for job in db.list_open_jobs():
@@ -275,6 +296,17 @@ def sweep_unresolved_jobs(
         if start is not None and (now - start).total_seconds() < threshold_s:
             continue
         later = db.later_job_on_printer(serial, job_map["start_time"], job_map["job_id"])
+        # Give re-attach first claim on a printer's latest <=48 h open job until
+        # that printer reports its first status message (or startup grace expires).
+        if (
+            grace_active
+            and live is not None
+            and live.get("baselined") is False
+            and later is None
+            and start is not None
+            and (now - start).total_seconds() <= REATTACH_MAX_AGE_S
+        ):
+            continue
         later_map = dict(later) if later is not None else None
         reason, detail = classify_unresolved(
             job_map,
@@ -297,7 +329,9 @@ def live_snapshots(monitors: Sequence[Any]) -> dict[str, dict[str, Any]]:
     """Map printer serial to the current monitor snapshot."""
     out: dict[str, dict[str, Any]] = {}
     for monitor in monitors:
-        snap = monitor.snapshot()
+        snap = dict(monitor.snapshot())
+        if "baselined" not in snap and hasattr(monitor, "baselined"):
+            snap["baselined"] = bool(monitor.baselined)
         serial = snap.get("serial") or getattr(monitor, "serial", None)
         if isinstance(serial, str) and serial:
             out[serial] = snap

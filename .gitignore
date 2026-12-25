@@ -17,6 +17,10 @@ incoming/
 processed/
 BambuSubmissions/
 
+# --- Station-only print camera snapshots (never commit) ---
+snapshots/
+*.jpg.tmp
+
 # --- Python ---
 __pycache__/
 *.py[cod]

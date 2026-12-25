@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import sys
@@ -24,6 +25,7 @@ from typing import Optional
 from analysis.unresolved_jobs import list_unresolved
 from station.gcode_archive import RESEARCH_DIRNAME
 from station.matching import parse_ts
+from station.snapshots import DEFAULT_SNAPSHOT_DIRNAME, validate_snapshot_dir
 
 _BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DB = _BASE_DIR / "print_dataset.db"
@@ -616,6 +618,61 @@ def check_audit_unresolved(
     return "PASS", reason
 
 
+def check_snapshots(
+    conn: Optional[sqlite3.Connection],
+    config: Mapping[str, object],
+    *,
+    db_path: Path,
+    inbox_dir: Path,
+    now: datetime,
+) -> tuple[str, str]:
+    """Read-only check for station camera snapshots (no DB or disk writes)."""
+    raw_cfg = config.get("snapshots")
+    if not isinstance(raw_cfg, Mapping) or raw_cfg.get("enabled") is not True:
+        return "INFO", "disabled"
+
+    raw_dir = raw_cfg.get("dir")
+    if isinstance(raw_dir, str) and raw_dir.strip():
+        snap_dir = Path(raw_dir.strip())
+        if not snap_dir.is_absolute():
+            snap_dir = db_path.parent / snap_dir
+    else:
+        snap_dir = db_path.parent / DEFAULT_SNAPSHOT_DIRNAME
+
+    dir_error = validate_snapshot_dir(snap_dir, db_path=db_path, inbox_dir=inbox_dir)
+    if dir_error is not None:
+        return "FAIL", f"enabled=true; {dir_error}"
+
+    probe = snap_dir
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    if not os.access(probe, os.W_OK):
+        return "FAIL", "enabled=true; dir_writable=no"
+
+    if conn is None:
+        return "FAIL", "enabled=true; dir_writable=yes; database missing"
+    if "job_snapshots" not in _tables(conn):
+        return "FAIL", "enabled=true; dir_writable=yes; job_snapshots table missing"
+
+    cutoff = now - LOG_WINDOW
+    ok_count = 0
+    failed_count = 0
+    for row in conn.execute("SELECT status, captured_at FROM job_snapshots"):
+        ts = _aware(parse_ts(row["captured_at"] if isinstance(row["captured_at"], str) else None))
+        if ts is None or ts < cutoff:
+            continue
+        if row["status"] == "ok":
+            ok_count += 1
+        elif row["status"] == "failed":
+            failed_count += 1
+
+    attempts = ok_count + failed_count
+    reason = f"enabled=true; dir_writable=yes; last_24h ok={ok_count} failed={failed_count}"
+    if attempts >= 3 and (ok_count == 0 or failed_count * 4 > attempts):
+        return "WARN", reason
+    return "PASS", reason
+
+
 def secrets_leaked(report: str, secrets: Sequence[str]) -> list[str]:
     leaked: list[str] = []
     scanned = re.sub(r"last4=[A-Za-z0-9]{1,4}", "last4=XXXX", report)
@@ -718,12 +775,25 @@ def run_checks(
                     f"query failed on {db_path}: {type(exc).__name__}",
                 )
             )
-        conn.close()
-        conn = None
     elif not db_ok:
         lines.append(
             _line("FAIL", "audit and unresolved", f"database not found at {db_path}")
         )
+
+    if config_ok:
+        try:
+            status, reason = check_snapshots(
+                conn, config, db_path=db_path, inbox_dir=resolved_inbox, now=stamp
+            )
+            lines.append(_line(status, "snapshots", reason))
+        except sqlite3.Error as exc:
+            lines.append(
+                _line("FAIL", "snapshots", f"query failed on {db_path}: {type(exc).__name__}")
+            )
+
+    if conn is not None:
+        conn.close()
+        conn = None
 
     redacted = [redact_line(line, secrets, serials) for line in lines]
     leaked = secrets_leaked("\n".join(redacted), list(secrets) + list(serials))
