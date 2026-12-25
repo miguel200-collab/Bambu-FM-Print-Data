@@ -141,11 +141,13 @@ class FileWatcher:
         delete_blob_safely_hook: Optional[Callable[[str, dict], None]] = None,
         archive_disk_warn_bytes: int = gcode_archive.DEFAULT_ARCHIVE_DISK_WARN_BYTES,
         archive_min_free_bytes: int = gcode_archive.DEFAULT_ARCHIVE_MIN_FREE_BYTES,
+        on_poll: Optional[Callable[[], None]] = None,
     ) -> None:
         self._token = blob_token
         self._delete_blob_safely_hook = delete_blob_safely_hook
         self._get_monitors = get_monitors
         self._poll_interval = float(poll_interval or 0.0)
+        self._on_poll = on_poll
         self._archive_disk_warn_bytes = int(archive_disk_warn_bytes)
         self._archive_min_free_bytes = int(archive_min_free_bytes)
         self._incoming = base_dir / "incoming"
@@ -242,6 +244,11 @@ class FileWatcher:
                     self._fallback_poll()
                 except Exception as exc:
                     log.exception("FileWatcher fallback poll failed: %s", exc)
+                if self._on_poll is not None:
+                    try:
+                        self._on_poll()
+                    except Exception as exc:
+                        log.exception("FileWatcher poll hook failed: %s", exc)
                 next_poll = time.monotonic() + self._poll_interval
 
     def _fallback_poll(self) -> None:

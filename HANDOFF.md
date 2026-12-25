@@ -1,5 +1,23 @@
 # Handoff
 
+Unresolved-job reasons for spring failure research. A job that never reaches FINISH, FAILED, or CANCELED gets a detectable reason. Branch from `main` at `3d2a747`. Do not merge from this note, and do not deploy or publish. Vercel is deployed manually on Jan 3.
+
+## Unresolved jobs
+
+At startup, on the 5 minute heartbeat, and after a Blob fallback poll, the station sweeps open jobs older than `labels.unresolved_after_s` (default 86400). It writes `unresolved_reason`, `unresolved_detail`, and `unresolved_at`. It never writes `final_state`. A job the printer still reports as printing is left alone.
+
+Reasons: `printer_reset_or_new_job`, `station_offline`, `printer_unreachable`, `mqtt_gap`, `unknown`. `poll_missed` is unused because the station does not poll printers. A later MQTT final state keeps the verdict and clears the unresolved columns.
+
+The first sweep marks historical open jobs. See `docs/decisions/unresolved-jobs.md`.
+
+Report: `python analysis/unresolved_jobs.py`. It prints job_id, printer name, and start time, grouped by reason.
+
+Migration: `init_db` adds the three nullable columns and the heartbeat and printer-link tables. Additive and rerunnable. Do not delete `print_dataset.db`.
+
+Restart MakerLabStation after pull so `init_db` and the first sweep run. Station-first is safe because the current site does not read the new columns. Optional config: `labels.unresolved_after_s`.
+
+## Earlier handoff notes
+
 Blind double-label audit for spring failure research. About 20% of finished jobs are picked for a second, independent label. Branch from `main` at `9277b29`. Do not merge from this note, and do not deploy or publish. Vercel is deployed manually on Jan 3.
 
 ## Blind audit

@@ -44,6 +44,7 @@
   "labels": {
     "era": 1,
     "audit_rate": 0.2,
+    "unresolved_after_s": 86400,
     "email_enabled": false,
     "notify_url": "https://YOUR-SITE.vercel.app/api/notify-print-end",
     "email_domain": "cornell.edu"

@@ -30,7 +30,7 @@ Signed email links (`/label?t=…`) and the notify route are built and stay off.
 
 ### Print logging
 
-`python main.py` connects to each printer in `config.json` over MQTT/TLS and records job start and end in `print_dataset.db` (state, temperatures, filament, the printer's own error code). A pause and resume stay one job. The process is headless and is the NSSM service. `python main.py --mock` exercises the same loop with a fake finish and writes `print_dataset_mock.db` instead.
+`python main.py` connects to each printer in `config.json` over MQTT/TLS and records job start and end in `print_dataset.db` (state, temperatures, filament, the printer's own error code). A pause and resume stay one job. If a job stays open past `labels.unresolved_after_s`, the station records a detectable unresolved reason and does not invent FINISH, FAILED, or CANCELED. The process is headless and is the NSSM service. `python main.py --mock` exercises the same loop with a fake finish and writes `print_dataset_mock.db` instead.
 
 ### Upload intake and offline catch-up
 

@@ -34,7 +34,7 @@ These fields leak the student label, a cancel reason, or a machine verdict. The 
 - `audit_cancel_reason`
 - `audit_cancel_reason_text`
 
-The queue returns `job_id`, `filename`, `printer_name`, `start_time`, and `photos`. `end_time` is withheld: elapsed time from start to end hints at the machine verdict. `start_time` stays so the labeler can find the print. The station stores no job-end photos today, so `photos` is an empty list.
+The queue returns `job_id`, `filename`, `printer_name`, `start_time`, and `photos`. `end_time` is withheld: elapsed time from start to end hints at the machine verdict. `start_time` stays so the labeler can find the print. The station stores no job-end photos today, so `photos` is an empty list. The queue is sorted by `start_time`, then `job_id`.
 
 ## Other choices
 

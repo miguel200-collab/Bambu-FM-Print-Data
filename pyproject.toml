@@ -35,11 +35,13 @@ module = [
     "analysis.audit",
     "analysis.backfill_features",
     "analysis.backup_db",
+    "analysis.unresolved_jobs",
     "station.camera",
     "station.families",
     "station.gcode_features",
     "station.label_notifier",
     "station.matching",
+    "station.unresolved",
 ]
 disallow_any_generics = true
 disallow_subclassing_any = true

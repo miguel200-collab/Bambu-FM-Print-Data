@@ -147,6 +147,24 @@ def audit_volume(conn: sqlite3.Connection) -> dict[str, Any]:
         "per_printer": dict(Counter(r["printer_serial"] for r in real)),
         "per_filament": dict(Counter(r["filament_type"] or "unknown" for r in real)),
     }
+    if "unresolved_reason" in cols:
+        unresolved = [
+            r for r in real
+            if r["final_state"] is None and r["unresolved_reason"]
+        ]
+        out["unresolved"] = len(unresolved)
+        out["unresolved_by_reason"] = dict(
+            Counter(r["unresolved_reason"] for r in unresolved)
+        )
+        out["unresolved_jobs"] = [
+            {
+                "job_id": r["job_id"],
+                "printer_serial": r["printer_serial"],
+                "start_time": r["start_time"],
+                "unresolved_reason": r["unresolved_reason"],
+            }
+            for r in unresolved
+        ]
     if "era" in cols:
         out["per_era"] = dict(Counter(r["era"] for r in real))
     if "label_source" in cols:
@@ -258,6 +276,14 @@ def format_report(result: dict[str, Any]) -> str:
         "1. VOLUME",
         f"  jobs (excl. calibration): {v['jobs']}   (calibration excluded: {v['calibration_jobs_excluded']})",
         f"  ended: {v['ended']}   never ended: {v['never_ended']}",
+        *(
+            [
+                f"  unresolved: {v['unresolved']}",
+                f"  unresolved by reason: {v['unresolved_by_reason']}",
+            ]
+            if "unresolved" in v
+            else []
+        ),
         f"  labeled: {v['labeled']}   labeled failed: {v['labeled_failed']}   machine failed: {v['machine_failed']}",
         f"  date range: {v['first_start']}  ->  {v['last_start']}",
         f"  per printer:  {v['per_printer']}",

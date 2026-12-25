@@ -102,6 +102,29 @@ def test_make_heartbeat_reports_connected_printers(caplog):
     assert "no live monitors" in text
 
 
+def test_main_startup_rolls_pending_audit_jobs(tmp_db, monkeypatch):
+    """Fails if main() drops the startup select_pending_audits catch-up."""
+    import random
+
+    import database as db
+    from tests.conftest import make_job
+
+    make_job("job-pending", "ab123_benchy")
+    db.set_audit_rate(1.0)
+    db.set_audit_rng(random.Random(0))
+    monkeypatch.setattr(sys, "argv", ["main.py", "--mock"])
+    monkeypatch.setattr(main, "_MOCK_DB_PATH", tmp_db)
+    monkeypatch.setattr(main, "_setup_logging", lambda: None)
+    monkeypatch.setattr(main, "_install_exception_logging", lambda: None)
+    monkeypatch.setattr(main, "_run_mock", lambda q: None)
+    monkeypatch.setattr(main, "_run_event_loop", lambda *a, **k: None)
+    monkeypatch.setattr(main, "_install_signal_handlers", lambda e: None)
+    main.main()
+    row = db.get_job("job-pending")
+    assert row["audit_selected"] is not None
+    assert row["audit_selected_at"]
+
+
 def test_mock_run_writes_job_and_event_flows_through_the_loop(tmp_db, monkeypatch):
     monkeypatch.setattr(main.time, "sleep", lambda s: None)
     q, stop = queue.Queue(), threading.Event()

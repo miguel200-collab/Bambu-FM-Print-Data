@@ -38,6 +38,9 @@ HIDDEN_FIELDS = (
     "audit_cancel_reason",
     "audit_cancel_reason_text",
     "end_time",
+    "unresolved_reason",
+    "unresolved_detail",
+    "unresolved_at",
 )
 
 
@@ -529,6 +532,35 @@ def test_db_write_refuses_an_unselected_job(tmp_db):
     ) is False
     assert db.get_audit_label("job-1") is None
     assert db.get_job("job-1")["user_label"] == 1
+
+
+def test_audit_queue_sorts_by_start_time_then_job_id(tmp_db):
+    db.create_upload(
+        "u-early", "incoming/u-early", "ab123", "early.gcode.3mf",
+        "ab123_early.gcode.3mf", "any", iso(T0),
+    )
+    db.mark_uploaded("u-early", None, iso(T0), status="done")
+    db.create_upload(
+        "u-late", "incoming/u-late", "ab123", "late.gcode.3mf",
+        "ab123_late.gcode.3mf", "any", iso(T0),
+    )
+    db.mark_uploaded("u-late", None, iso(T0), status="done")
+    make_job(
+        "job-early-start", "ab123_early",
+        start=iso(T0 + timedelta(hours=1)),
+        end=iso(T0 + timedelta(hours=8)),
+        state="FINISH",
+    )
+    make_job(
+        "job-late-start", "ab123_late",
+        start=iso(T0 + timedelta(hours=3)),
+        end=iso(T0 + timedelta(hours=4)),
+        state="FINISH",
+    )
+    force_select("job-early-start")
+    force_select("job-late-start")
+    ids = [row["job_id"] for row in db.list_audit_queue(now=NOW)]
+    assert ids == ["job-late-start", "job-early-start"]
 
 
 def test_queue_excludes_jobs_outside_the_14_day_window(tmp_db):
