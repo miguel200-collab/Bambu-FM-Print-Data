@@ -74,6 +74,8 @@ CREATE TABLE IF NOT EXISTS print_jobs (
     infill_density  REAL,
     wall_loops      INTEGER,
     progress_pct_at_end     INTEGER,  -- last mc_percent when the job ended
+    layer_num_at_end        INTEGER,  -- last layer_num when the job ended
+    total_layer_num         INTEGER,  -- total layers reported by the printer
     actual_printer_serial   TEXT,     -- MQTT monitor that saw the end report
     actual_filament_type    TEXT,     -- loaded tray / external spool at end
     sliced_filament_type    TEXT,     -- slicer filament from the matched upload
@@ -184,6 +186,47 @@ CREATE TABLE IF NOT EXISTS printer_link (
 );
 """
 
+_CREATE_JOB_SNAPSHOTS = """
+CREATE TABLE IF NOT EXISTS job_snapshots (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id      TEXT NOT NULL,
+    trigger     TEXT NOT NULL CHECK (trigger IN ('first_layer', 'mid', 'end')),
+    captured_at TEXT NOT NULL,
+    layer_num   INTEGER,
+    mc_percent  INTEGER,
+    gcode_state TEXT,
+    path        TEXT,
+    sha256      TEXT,
+    bytes       INTEGER,
+    status      TEXT NOT NULL CHECK (status IN ('ok', 'failed', 'deleted')),
+    error       TEXT,
+    UNIQUE(job_id, trigger)
+);
+"""
+
+VALID_MODEL_LABELS: tuple[str, ...] = (
+    "success",
+    "real_failure",
+    "cancel_no_failure",
+    "unclear",
+)
+
+_CREATE_MODEL_LABELS = """
+CREATE TABLE IF NOT EXISTS model_labels (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id         TEXT NOT NULL,
+    model          TEXT NOT NULL,
+    prompt_version TEXT NOT NULL,
+    label          TEXT NOT NULL CHECK (label IN ('success', 'real_failure', 'cancel_no_failure', 'unclear')),
+    confidence     REAL CHECK (
+        confidence IS NULL
+        OR (confidence = confidence AND confidence >= 0.0 AND confidence <= 1.0)
+    ),
+    rationale      TEXT,
+    created_at     TEXT NOT NULL
+);
+"""
+
 _CREATE_GCODE_ARCHIVES = """
 CREATE TABLE IF NOT EXISTS gcode_archives (
     archive_id         TEXT PRIMARY KEY,
@@ -205,6 +248,8 @@ _COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
         "label_source": "TEXT",
         "era": "INTEGER",
         "progress_pct_at_end": "INTEGER",
+        "layer_num_at_end": "INTEGER",
+        "total_layer_num": "INTEGER",
         "actual_printer_serial": "TEXT",
         "actual_filament_type": "TEXT",
         "sliced_filament_type": "TEXT",
@@ -247,6 +292,12 @@ _INDEX_MIGRATIONS: tuple[str, ...] = (
     "ON gcode_archives(file_sha256)",
     "CREATE INDEX IF NOT EXISTS idx_print_jobs_unresolved "
     "ON print_jobs(unresolved_reason) WHERE unresolved_reason IS NOT NULL",
+    "CREATE INDEX IF NOT EXISTS idx_job_snapshots_job "
+    "ON job_snapshots(job_id)",
+    "CREATE INDEX IF NOT EXISTS idx_job_snapshots_captured "
+    "ON job_snapshots(captured_at)",
+    "CREATE INDEX IF NOT EXISTS idx_model_labels_job "
+    "ON model_labels(job_id)",
 )
 
 # One-off backfills, run ONLY at the moment the column is first added, so they
@@ -337,6 +388,8 @@ def init_db() -> None:
         conn.execute(_CREATE_STATION_RUNTIME)
         conn.execute(_CREATE_STATION_GAPS)
         conn.execute(_CREATE_PRINTER_LINK)
+        conn.execute(_CREATE_JOB_SNAPSHOTS)
+        conn.execute(_CREATE_MODEL_LABELS)
         _migrate(conn)
     log.info("Database initialised at %s", DB_PATH)
 
@@ -356,8 +409,36 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 log.info("Migrated database: backfilled %s.%s", table, col)
             if table == "uploads" and col == "label_token":
                 _backfill_label_tokens(conn)
+    _migrate_model_labels_check(conn)
     for ddl in _INDEX_MIGRATIONS:
         conn.execute(ddl)
+
+
+def _migrate_model_labels_check(conn: sqlite3.Connection) -> None:
+    """Rebuild ``model_labels`` if its CHECK lacks ``confidence = confidence`` (idempotent)."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'model_labels'"
+    ).fetchone()
+    if row is None or not isinstance(row["sql"], str):
+        return
+    if "confidence = confidence" in row["sql"]:
+        return
+    conn.execute("DROP TABLE IF EXISTS model_labels_new")
+    conn.execute(
+        _CREATE_MODEL_LABELS.replace(
+            "CREATE TABLE IF NOT EXISTS model_labels",
+            "CREATE TABLE model_labels_new",
+        )
+    )
+    conn.execute(
+        """INSERT INTO model_labels_new
+               (id, job_id, model, prompt_version, label, confidence, rationale, created_at)
+           SELECT id, job_id, model, prompt_version, label, confidence, rationale, created_at
+           FROM model_labels"""
+    )
+    conn.execute("DROP TABLE model_labels")
+    conn.execute("ALTER TABLE model_labels_new RENAME TO model_labels")
+    log.info("Migrated database: updated model_labels confidence CHECK constraint")
 
 
 def _new_label_token() -> str:
@@ -455,6 +536,8 @@ def record_job_end_actuals(
     progress_pct_at_end: Optional[int],
     actual_printer_serial: Optional[str],
     actual_filament_type: Optional[str],
+    layer_num_at_end: Optional[int] = None,
+    total_layer_num: Optional[int] = None,
 ) -> None:
     """Store printer-reported end facts. NULL is written when a field is missing.
 
@@ -465,17 +548,27 @@ def record_job_end_actuals(
         UPDATE print_jobs
         SET progress_pct_at_end = ?,
             actual_printer_serial = ?,
-            actual_filament_type = ?
+            actual_filament_type = ?,
+            layer_num_at_end = ?,
+            total_layer_num = ?
         WHERE job_id = ?
     """
     with _connect() as conn:
         conn.execute(
             sql,
-            (progress_pct_at_end, actual_printer_serial, actual_filament_type, job_id),
+            (
+                progress_pct_at_end,
+                actual_printer_serial,
+                actual_filament_type,
+                layer_num_at_end,
+                total_layer_num,
+                job_id,
+            ),
         )
     log.info(
-        "Job end actuals: %s  progress=%s  serial=%s  filament=%s",
+        "Job end actuals: %s  progress=%s  serial=%s  filament=%s  layer=%s/%s",
         job_id, progress_pct_at_end, actual_printer_serial, actual_filament_type,
+        layer_num_at_end, total_layer_num,
     )
 
 
@@ -1596,4 +1689,191 @@ def list_unresolved_jobs() -> list[sqlite3.Row]:
                FROM print_jobs
                WHERE final_state IS NULL AND unresolved_reason IS NOT NULL
                ORDER BY unresolved_reason ASC, start_time ASC, job_id ASC"""
+        ).fetchall()
+
+
+# ---------------------------------------------------------------------------
+# job_snapshots table — station-only camera frames for labeling
+# ---------------------------------------------------------------------------
+
+def record_job_snapshot(
+    job_id: str,
+    trigger: str,
+    captured_at: str,
+    *,
+    layer_num: Optional[int] = None,
+    mc_percent: Optional[int] = None,
+    gcode_state: Optional[str] = None,
+    path: Optional[str] = None,
+    sha256: Optional[str] = None,
+    byte_count: Optional[int] = None,
+    status: str = "ok",
+    error: Optional[str] = None,
+) -> bool:
+    """Insert one snapshot row (idempotent via UNIQUE(job_id, trigger)).
+
+    Returns True if a new row was inserted, False if (job_id, trigger) already existed.
+    """
+    sql = """
+        INSERT OR IGNORE INTO job_snapshots
+            (job_id, trigger, captured_at, layer_num, mc_percent, gcode_state,
+             path, sha256, bytes, status, error)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """
+    with _connect() as conn:
+        inserted = conn.execute(
+            sql,
+            (
+                job_id,
+                trigger,
+                captured_at,
+                layer_num,
+                mc_percent,
+                gcode_state,
+                path,
+                sha256,
+                byte_count,
+                status,
+                error,
+            ),
+        ).rowcount
+    return inserted > 0
+
+
+def has_snapshot(job_id: str, trigger: str) -> bool:
+    """True if a snapshot attempt (any status) is already recorded for (job_id, trigger)."""
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM job_snapshots WHERE job_id = ? AND trigger = ? LIMIT 1",
+            (job_id, trigger),
+        ).fetchone()
+    return row is not None
+
+
+def snapshot_triggers_for_job(job_id: str) -> set[str]:
+    """Return the set of snapshot triggers already recorded for ``job_id``."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT trigger FROM job_snapshots WHERE job_id = ?",
+            (job_id,),
+        ).fetchall()
+    return {str(row["trigger"]) for row in rows}
+
+
+def list_snapshots_for_job(job_id: str) -> list[sqlite3.Row]:
+    """Return all snapshot rows for ``job_id``."""
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT * FROM job_snapshots WHERE job_id = ? ORDER BY id ASC",
+            (job_id,),
+        ).fetchall()
+
+
+def list_ok_snapshot_rows() -> list[sqlite3.Row]:
+    """Return all ``status='ok'`` rows in ``job_snapshots`` for retention reconciliation."""
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT job_id, trigger, path FROM job_snapshots WHERE status = 'ok'"
+        ).fetchall()
+
+
+def mark_snapshot_deleted(job_id: str, trigger: str) -> bool:
+    """Mark an ``ok`` snapshot row as deleted by retention cleanup, preserving hash/size.
+
+    Never flips ``failed`` rows to ``deleted``.
+    """
+    with _connect() as conn:
+        updated = conn.execute(
+            """UPDATE job_snapshots
+               SET status = 'deleted', path = NULL
+               WHERE job_id = ? AND trigger = ? AND status = 'ok'""",
+            (job_id, trigger),
+        ).rowcount
+    return updated > 0
+
+
+def find_reattachable_open_job(
+    printer_serial: str,
+    subtask_name: Optional[str],
+    *,
+    now: Optional[datetime] = None,
+    max_age_s: float = 48 * 3600,
+) -> Optional[sqlite3.Row]:
+    """Return an open job safe to re-attach after a station restart mid-print.
+
+    Only returns a row when ALL of these hold:
+      1. It is the most recent ``print_jobs`` row for ``printer_serial``.
+      2. ``final_state`` is NULL.
+      3. ``unresolved_reason`` is NULL.
+      4. ``subtask_name`` is non-empty and matches exactly.
+      5. ``start_time`` parses and is within the last ``max_age_s`` seconds.
+    """
+    if not printer_serial or not subtask_name or not subtask_name.strip():
+        return None
+    with _connect() as conn:
+        row = conn.execute(
+            """SELECT * FROM print_jobs
+               WHERE printer_serial = ?
+               ORDER BY start_time DESC, job_id DESC
+               LIMIT 1""",
+            (printer_serial,),
+        ).fetchone()
+    if row is None:
+        return None
+    if row["final_state"] is not None:
+        return None
+    if row["unresolved_reason"] is not None:
+        return None
+    if row["subtask_name"] != subtask_name:
+        return None
+    started = parse_ts(row["start_time"])
+    if started is None:
+        return None
+    ref = now or datetime.now(timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+    if (ref - started).total_seconds() > max_age_s:
+        return None
+    return row
+
+
+# ---------------------------------------------------------------------------
+# model_labels table — vision-model labels (never writes print_jobs.user_label)
+# ---------------------------------------------------------------------------
+
+def write_model_label(
+    job_id: str,
+    model: str,
+    prompt_version: str,
+    label: str,
+    confidence: Optional[float] = None,
+    rationale: Optional[str] = None,
+    created_at: Optional[str] = None,
+) -> int:
+    """Insert one vision-model label row. Never touches ``print_jobs.user_label``."""
+    if label not in VALID_MODEL_LABELS:
+        raise ValueError(f"invalid model label: {label!r}")
+    if confidence is not None:
+        if isinstance(confidence, bool) or not (0.0 <= float(confidence) <= 1.0):
+            raise ValueError(f"confidence must be between 0 and 1, got {confidence!r}")
+        conf_val: Optional[float] = float(confidence)
+    else:
+        conf_val = None
+    stamp = created_at or datetime.now(timezone.utc).isoformat()
+    with _connect() as conn:
+        cur = conn.execute(
+            """INSERT INTO model_labels
+                   (job_id, model, prompt_version, label, confidence, rationale, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (job_id, model, prompt_version, label, conf_val, rationale, stamp),
+        )
+        return int(cur.lastrowid or 0)
+
+
+def list_model_labels_for_job(job_id: str) -> list[sqlite3.Row]:
+    """Return all model label rows for ``job_id``."""
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT * FROM model_labels WHERE job_id = ? ORDER BY id ASC",
+            (job_id,),
         ).fetchall()

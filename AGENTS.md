@@ -43,6 +43,13 @@ npm run build
 - Do not add comments whose only purpose is to justify a workaround.
 - Every behavior fix comes with a test. Tests use a temporary database, never `print_dataset.db`, and do not contact printers or the network.
 - Windows-only code must still import on Linux. Skip a test with a reason when it needs a Windows API; do not let that path fail CI.
+- Snapshots are station-only: never expose them in `station/public_api.py`, any HTTP endpoint, `web/`, or Blob uploads, and never log snapshot paths, IPs, serials, access codes, or camera URLs next to student info.
+- Snapshot capture must run on the background worker thread and never block or raise inside the MQTT callback.
+- Snapshot paths must be validated before any `stat` or delete (dedicated subfolder inside the DB folder, never a symlink, never overlapping `web.inbox_dir` or the repo root).
+- Never write `print_jobs.user_label` from model labeling code; model labels go only in `model_labels`.
+- `analysis/snapshot_export.py` makes zero network calls, and every emitted key must go through `OUTPUT_SCHEMA` (deny by default).
+- No student names, NetIDs, raw filenames, or full serials in any export.
+- Snapshots, end progress, error codes, popups, and reprints may be used to MAKE labels but must never be used as predictor features. Predictor features are pre-print only.
 
 ## Left for later
 

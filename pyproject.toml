@@ -35,6 +35,7 @@ module = [
     "analysis.audit",
     "analysis.backfill_features",
     "analysis.backup_db",
+    "analysis.snapshot_export",
     "analysis.unresolved_jobs",
     "station.camera",
     "station.families",
@@ -42,6 +43,7 @@ module = [
     "station.label_notifier",
     "station.matching",
     "station.self_check",
+    "station.snapshots",
     "station.unresolved",
 ]
 disallow_any_generics = true

@@ -36,7 +36,7 @@ from typing import Optional
 
 import database as db
 from mqtt_listener import PrintEndEvent, PrinterMonitor
-from station import unresolved
+from station import snapshots, unresolved
 from station.label_notifier import LabelNotifier
 
 # ---------------------------------------------------------------------------
@@ -50,6 +50,7 @@ _MOCK_DB_PATH = _BASE_DIR / "print_dataset_mock.db"
 
 # How often the heartbeat line is written to the log (5 minutes).
 _HEARTBEAT_S = 5 * 60
+_SNAPSHOT_CLEANUP_INTERVAL_S = 24 * 60 * 60
 
 
 # ---------------------------------------------------------------------------
@@ -132,13 +133,18 @@ def _unresolved_after_s(full_config: dict) -> float:
     return value if value > 0 else float(unresolved.DEFAULT_UNRESOLVED_AFTER_S)
 
 
-def _run_unresolved_sweep(monitors: list, threshold_s: float) -> None:
+def _run_unresolved_sweep(
+    monitors: list,
+    threshold_s: float,
+    startup_at: Optional[datetime] = None,
+) -> None:
     log = logging.getLogger("main")
     try:
         db.record_station_heartbeat()
         marked = unresolved.sweep_unresolved_jobs(
             threshold_s=threshold_s,
             live_by_serial=unresolved.live_snapshots(monitors),
+            startup_at=startup_at,
         )
         if marked:
             log.info("Unresolved sweep marked %d job(s).", marked)
@@ -305,17 +311,55 @@ def _run_mock(event_queue: queue.Queue) -> None:
 # Headless event loop
 # ---------------------------------------------------------------------------
 
-def _make_heartbeat(monitors: list, threshold_s: float = unresolved.DEFAULT_UNRESOLVED_AFTER_S) -> Callable[[], None]:
+def _run_snapshot_cleanup(
+    snapshot_cfg: snapshots.SnapshotConfig,
+    *,
+    inbox_dir: Optional[Path] = None,
+) -> None:
+    if not snapshot_cfg.enabled or snapshot_cfg.dir is None:
+        return
+    log = logging.getLogger("main")
+    try:
+        snapshots.cleanup_expired_snapshots(
+            snapshot_cfg.dir,
+            snapshot_cfg.retention_days,
+            db_path=db.DB_PATH,
+            inbox_dir=inbox_dir,
+        )
+    except Exception as exc:  # noqa: BLE001 — cleanup must not stop the daemon
+        log.warning("Snapshot retention cleanup failed: %s", type(exc).__name__)
+
+
+def _make_heartbeat(
+    monitors: list,
+    threshold_s: float = unresolved.DEFAULT_UNRESOLVED_AFTER_S,
+    startup_at: Optional[datetime] = None,
+    snapshot_cfg: Optional[snapshots.SnapshotConfig] = None,
+    *,
+    inbox_dir: Optional[Path] = None,
+    clock: Callable[[], float] = time.monotonic,
+    cleanup_fn: Optional[Callable[[snapshots.SnapshotConfig], None]] = None,
+) -> Callable[[], None]:
     """Returns a function that logs daemon health (called periodically)."""
     log = logging.getLogger("main")
+    last_cleanup = clock()
+    run_cleanup = cleanup_fn if cleanup_fn is not None else (
+        lambda cfg: _run_snapshot_cleanup(cfg, inbox_dir=inbox_dir)
+    )
 
     def beat() -> None:
+        nonlocal last_cleanup
         if monitors:
             connected = sum(1 for m in monitors if m.is_connected())
             log.info("Heartbeat: %d/%d printer(s) connected.", connected, len(monitors))
         else:
             log.info("Heartbeat: running (no live monitors / mock mode).")
-        _run_unresolved_sweep(monitors, threshold_s)
+        _run_unresolved_sweep(monitors, threshold_s, startup_at=startup_at)
+        if snapshot_cfg is not None and snapshot_cfg.enabled:
+            now_mono = clock()
+            if (now_mono - last_cleanup) >= _SNAPSHOT_CLEANUP_INTERVAL_S:
+                run_cleanup(snapshot_cfg)
+                last_cleanup = now_mono
 
     return beat
 
@@ -444,6 +488,9 @@ def main() -> None:
     event_queue: queue.Queue = queue.Queue()
     monitors: list[PrinterMonitor] = []
     full_config: dict = {}
+    snapshot_worker: Optional[snapshots.SnapshotWorker] = None
+    snapshot_cfg = snapshots.SnapshotConfig(enabled=False)
+    inbox_dir: Optional[Path] = None
 
     if args.mock:
         log.info("MOCK MODE — no real printers will be contacted (db: %s).", _MOCK_DB_PATH.name)
@@ -459,6 +506,14 @@ def main() -> None:
         # Rows created from now on are stamped with this data era (default 1 =
         # quarantined; set labels.era to 2 when the label page goes live).
         db.set_current_era(int((full_config.get("labels") or {}).get("era", 1)))
+        web_cfg = full_config.get("web", {}) or {}
+        inbox_dir = Path(web_cfg["inbox_dir"]) if web_cfg.get("inbox_dir") else None
+        snapshot_cfg = snapshots.load_snapshot_config(
+            full_config, db_path=db.DB_PATH, inbox_dir=inbox_dir
+        )
+        if snapshot_cfg.enabled:
+            snapshot_worker = snapshots.SnapshotWorker(snapshot_cfg)
+            snapshot_worker.start()
         log.info("Loaded %d printer(s) from config.json.", len(printers))
         for p in printers:
             monitor = PrinterMonitor(
@@ -467,6 +522,8 @@ def main() -> None:
                 access_code=p["access_code"],
                 name=p["name"],
                 event_queue=event_queue,
+                snapshot_worker=snapshot_worker,
+                snapshot_config=snapshot_cfg,
             )
             monitor.start()
             monitors.append(monitor)
@@ -480,15 +537,20 @@ def main() -> None:
     db.select_pending_audits()
 
     threshold_s = _unresolved_after_s(full_config)
-    _run_unresolved_sweep(monitors, threshold_s)
+    startup_at = datetime.now(timezone.utc)
+    _run_unresolved_sweep(monitors, threshold_s, startup_at=startup_at)
+    if snapshot_cfg.enabled:
+        _run_snapshot_cleanup(snapshot_cfg, inbox_dir=inbox_dir)
 
     # Start the optional station services (FastAPI status/camera/label server +
     # the Vercel Blob file watcher). No-ops if the "web" section is absent.
     services = _start_station_services(
         monitors,
         full_config,
-        on_poll=lambda: _run_unresolved_sweep(monitors, threshold_s),
+        on_poll=lambda: _run_unresolved_sweep(monitors, threshold_s, startup_at=startup_at),
     )
+    if snapshot_worker is not None:
+        services.append(snapshot_worker)
 
     stop_event = threading.Event()
     _install_signal_handlers(stop_event)
@@ -502,7 +564,13 @@ def main() -> None:
             # without recorded consent). See station/label_notifier.py.
             notifier=LabelNotifier.from_config(full_config),
             stop_event=stop_event,
-            heartbeat=_make_heartbeat(monitors, threshold_s),
+            heartbeat=_make_heartbeat(
+                monitors,
+                threshold_s,
+                startup_at=startup_at,
+                snapshot_cfg=snapshot_cfg,
+                inbox_dir=inbox_dir,
+            ),
         )
     except KeyboardInterrupt:
         log.info("Interrupted by user.")

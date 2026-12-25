@@ -337,6 +337,16 @@ The dataset lives only on the laptop, so back it up.
   (percent + Cohen's kappa), mass-click bursts, and the upload↔job match rate.
 - **Backfill** — `python analysis/backfill_features.py` (see above).
 
+### Snapshots
+
+Station-only camera snapshots (`first_layer`, `mid`, `end`) are off by default
+and configured via the optional `snapshots` block in `config.json`. Export
+manifests are generated offline with `analysis/snapshot_export.py` through a
+deny-by-default privacy schema, and vision-model labels live separately in
+`model_labels` (never `print_jobs.user_label`). See the **Snapshots** section in
+[`HANDOFF.md`](HANDOFF.md) for defaults, retention, `self_check`, and post-Jan 3
+checks.
+
 ---
 
 ## Optional: auto-start on Windows
