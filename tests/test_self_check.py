@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -15,17 +17,49 @@ from tests.conftest import make_job
 
 NOW = datetime(2026, 1, 3, 18, 0, 0, tzinfo=timezone.utc)
 SERIAL = "SERIAL_AB12"
+FAKE_FULL_SERIAL = "01P00A3B3005678"
 FAKE_SECRET = "webhook-secret-FAKE-9f3a"
 FAKE_BLOB = "vercel_blob_rw_FAKE_TOKEN_123"
 FAKE_ACCESS = "ACCESS99"
 FAKE_NETID = "ab123"
 FAKE_EMAIL = "ab123@example.edu"
 FAKE_IP = "10.0.0.9"
+FAKE_LOG_IP = "192.168.55.10"
 FAKE_NAME = "Alex Student"
+FAKE_URL_TOKEN = "FAKEURLTOKEN99"
 
 
 def iso(dt: datetime) -> str:
     return dt.isoformat()
+
+
+def log_stamp(dt: datetime) -> str:
+    return dt.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def seeded_secret_log(path: Path) -> None:
+    path.write_text(
+        (
+            f"{log_stamp(NOW)} ERROR    main: {FAKE_SECRET} {FAKE_BLOB} "
+            f"access_code={FAKE_ACCESS} \"serial\": \"{FAKE_FULL_SERIAL}\" "
+            f"https://example.test/blob?t={FAKE_URL_TOKEN} {FAKE_EMAIL} {FAKE_LOG_IP}\n"
+        ),
+        encoding="utf-8",
+    )
+
+
+def assert_no_fake_secrets(text: str) -> None:
+    for leaked in (
+        FAKE_SECRET,
+        FAKE_BLOB,
+        FAKE_ACCESS,
+        FAKE_FULL_SERIAL,
+        FAKE_URL_TOKEN,
+        FAKE_EMAIL,
+        FAKE_LOG_IP,
+        "example.edu",
+    ):
+        assert leaked not in text
 
 
 def write_config(path: Path, inbox: Path, poll: int = 300) -> None:
@@ -130,7 +164,7 @@ def seed_happy(tmp_db, tmp_path: Path) -> dict[str, Path]:
     )
     log_path = tmp_path / "makerlab.log"
     log_path.write_text(
-        f"{NOW.strftime('%Y-%m-%d %H:%M:%S')} INFO     main: Heartbeat: 1/1 printer(s) connected.\n",
+        f"{log_stamp(NOW)} INFO     main: Heartbeat: 1/1 printer(s) connected.\n",
         encoding="utf-8",
     )
     config_path = tmp_path / "config.json"
@@ -164,6 +198,8 @@ def test_happy_path_all_pass(tmp_db, tmp_path):
     lines, code = run(tmp_db, paths)
     text = report_text(lines)
     assert code == 0
+    assert "PASS config" in text
+    assert "INFO poll_interval_s: 300" in text
     assert "PASS latest archive" in text
     assert "PASS job-end actuals" in text
     assert "PASS cancel reason" in text
@@ -312,12 +348,15 @@ def test_polling_fail_when_heartbeat_stale(tmp_db, tmp_path):
     assert any(line.startswith("FAIL service polling") for line in lines)
 
 
-def test_polling_fail_when_poll_interval_is_not_300(tmp_db, tmp_path):
+def test_polling_pass_when_poll_interval_is_0(tmp_db, tmp_path):
     paths = seed_happy(tmp_db, tmp_path)
     write_config(paths["config"], paths["inbox"], poll=0)
     lines, code = run(tmp_db, paths)
-    assert code == 1
-    assert any("poll_interval_s is 0" in line for line in lines)
+    text = report_text(lines)
+    assert code == 0
+    assert "INFO poll_interval_s: 0" in text
+    assert "PASS service polling" in text
+    assert "expected 300" not in text
 
 
 def test_polling_warn_or_fail_when_printer_stale(tmp_db, tmp_path):
@@ -337,9 +376,9 @@ def test_log_warn_when_errors_exist(tmp_db, tmp_path):
     paths["log"].write_text(
         "\n".join(
             [
-                f"{NOW.strftime('%Y-%m-%d %H:%M:%S')} ERROR    mqtt: boom {FAKE_SECRET} {FAKE_NETID}",
+                f"{log_stamp(NOW)} ERROR    mqtt: boom {FAKE_SECRET} {FAKE_NETID}",
                 "Traceback (most recent call last):",
-                f"{(NOW - timedelta(hours=30)).strftime('%Y-%m-%d %H:%M:%S')} ERROR    mqtt: old",
+                f"{log_stamp(NOW - timedelta(hours=30))} ERROR    mqtt: old",
             ]
         )
         + "\n",
@@ -413,9 +452,10 @@ def test_redaction_hides_secrets_netids_emails_and_ips(tmp_db, tmp_path):
         conn.close()
     paths["log"].write_text(
         (
-            f"{NOW.strftime('%Y-%m-%d %H:%M:%S')} ERROR    main: "
-            f"{FAKE_SECRET} {FAKE_BLOB} {FAKE_ACCESS} {FAKE_NETID} {FAKE_EMAIL} "
-            f"{FAKE_IP} {FAKE_NAME} {FAKE_NETID}_benchy.gcode.3mf {SERIAL}\n"
+            f"{log_stamp(NOW)} ERROR    main: "
+            f"{FAKE_SECRET} {FAKE_BLOB} access_code={FAKE_ACCESS} {FAKE_NETID} {FAKE_EMAIL} "
+            f"{FAKE_IP} {FAKE_LOG_IP} {FAKE_NAME} {FAKE_NETID}_benchy.gcode.3mf {SERIAL} "
+            f"\"serial\": \"{FAKE_FULL_SERIAL}\" ?t={FAKE_URL_TOKEN}\n"
         ),
         encoding="utf-8",
     )
@@ -429,11 +469,16 @@ def test_redaction_hides_secrets_netids_emails_and_ips(tmp_db, tmp_path):
         FAKE_NETID,
         FAKE_EMAIL,
         FAKE_IP,
+        FAKE_LOG_IP,
         FAKE_NAME,
         f"{FAKE_NETID}_benchy.gcode.3mf",
         SERIAL,
+        FAKE_FULL_SERIAL,
+        FAKE_URL_TOKEN,
+        "example.edu",
     ):
         assert leaked not in text
+    assert "***@***" in text
     assert code == 1
 
 
@@ -454,3 +499,180 @@ def test_cli_exit_code_and_module(tmp_db, tmp_path, capsys):
     out = capsys.readouterr().out
     assert "secrets check: PASS" in out
     assert code in (0, 1)
+
+
+def test_missing_config_skips_logs_and_fails_secrets(tmp_db, tmp_path):
+    paths = seed_happy(tmp_db, tmp_path)
+    paths["config"].unlink()
+    seeded_secret_log(paths["log"])
+    lines, code = run(tmp_db, paths)
+    text = report_text(lines)
+    assert code == 1
+    assert any(line.startswith("FAIL config") for line in lines)
+    assert "skipped because config is missing or invalid" in text
+    assert FAKE_SECRET not in text
+    assert_no_fake_secrets(text)
+    assert lines[-1] == "secrets check: FAIL"
+
+
+def test_invalid_config_skips_logs_and_fails_secrets(tmp_db, tmp_path):
+    paths = seed_happy(tmp_db, tmp_path)
+    paths["config"].write_text("{not-json", encoding="utf-8")
+    seeded_secret_log(paths["log"])
+    lines, code = run(tmp_db, paths)
+    text = report_text(lines)
+    assert code == 1
+    assert any(line.startswith("FAIL config") for line in lines)
+    assert "skipped because config is missing or invalid" in text
+    assert_no_fake_secrets(text)
+    assert lines[-1] == "secrets check: FAIL"
+
+
+def test_pattern_redaction_without_config_values():
+    raw = (
+        f"access_code={FAKE_ACCESS} webhook_secret={FAKE_SECRET} {FAKE_BLOB} "
+        f"\"serial\": \"{FAKE_FULL_SERIAL}\" https://example.test/x?t={FAKE_URL_TOKEN} "
+        f"{FAKE_EMAIL} {FAKE_LOG_IP} C:\\prints\\st300\\part.3mf"
+    )
+    redacted = self_check.redact_line(raw, [], [])
+    assert_no_fake_secrets(redacted)
+    assert FAKE_SECRET not in redacted
+    assert "***@***" in redacted
+    assert "st300" in redacted
+    assert self_check.secrets_leaked(redacted, []) == []
+    assert self_check.secrets_leaked(raw, []) != []
+
+
+def test_forced_exception_redacts_secrets_and_names_db(tmp_db, tmp_path, capsys, monkeypatch):
+    paths = seed_happy(tmp_db, tmp_path)
+
+    def boom(**_kwargs):
+        raise RuntimeError(
+            f"{FAKE_SECRET} {FAKE_ACCESS} {FAKE_FULL_SERIAL} {FAKE_EMAIL} {FAKE_BLOB}"
+        )
+
+    monkeypatch.setattr(self_check, "run_checks", boom)
+    code = self_check.main(
+        [
+            "--db",
+            str(tmp_db),
+            "--log",
+            str(paths["log"]),
+            "--config",
+            str(paths["config"]),
+            "--inbox",
+            str(paths["inbox"]),
+        ]
+    )
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "RuntimeError" in out
+    assert f"looked for {paths['log']}" in out
+    assert_no_fake_secrets(out)
+    assert FAKE_SECRET not in out
+    assert "secrets check: FAIL" in out
+
+
+def test_write_test_on_readonly_db_fails_without_raw_sqlite_error(tmp_db, tmp_path):
+    paths = seed_happy(tmp_db, tmp_path)
+    os.chmod(tmp_db, 0o444)
+    try:
+        lines, code = run(tmp_db, paths, write_test=True)
+    finally:
+        os.chmod(tmp_db, 0o644)
+    text = report_text(lines)
+    assert code == 1
+    assert any(line.startswith("FAIL cancel reason") for line in lines)
+    assert "write-test failed: OperationalError" in text
+    assert "attempt to write a readonly database" not in text
+    assert FAKE_SECRET not in text
+    assert lines[-1] == "secrets check: PASS"
+
+
+def test_sqlite_error_handler_looks_for_db(tmp_db, tmp_path, capsys, monkeypatch):
+    paths = seed_happy(tmp_db, tmp_path)
+
+    def boom(**_kwargs):
+        raise sqlite3.OperationalError(
+            f"readonly {FAKE_SECRET} {FAKE_ACCESS} {FAKE_FULL_SERIAL} {FAKE_EMAIL}"
+        )
+
+    monkeypatch.setattr(self_check, "run_checks", boom)
+    code = self_check.main(
+        [
+            "--db",
+            str(tmp_db),
+            "--log",
+            str(paths["log"]),
+            "--config",
+            str(paths["config"]),
+        ]
+    )
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "OperationalError" in out
+    assert f"looked for {tmp_db}" in out
+    assert_no_fake_secrets(out)
+    assert FAKE_SECRET not in out
+
+
+def test_email_redaction_runs_before_netid():
+    redacted = self_check.redact_line(f"mail {FAKE_EMAIL}", [FAKE_NETID], [])
+    assert redacted == "mail ***@***"
+    assert "example.edu" not in redacted
+
+
+def test_netid_regex_leaves_path_piece_st300():
+    raw = r"C:\prints\st300\part.3mf"
+    redacted = self_check.redact_line(raw, [], [])
+    assert "st300" in redacted
+    assert self_check.secrets_leaked(redacted, []) == []
+
+
+def test_ip_regex_redacts_address_missing_from_config():
+    redacted = self_check.redact_line(f"peer {FAKE_LOG_IP} {FAKE_EMAIL}", [], [])
+    assert FAKE_LOG_IP not in redacted
+    assert "***@***" in redacted
+    assert "example.edu" not in redacted
+
+
+def test_default_mode_opens_readonly_database(tmp_db, tmp_path):
+    paths = seed_happy(tmp_db, tmp_path)
+    write_config(paths["config"], paths["inbox"], poll=0)
+    os.chmod(tmp_db, 0o444)
+    try:
+        lines, code = run(tmp_db, paths)
+    finally:
+        os.chmod(tmp_db, 0o644)
+    text = report_text(lines)
+    assert "PASS database" in text
+    assert "PASS config" in text
+    assert "INFO poll_interval_s: 0" in text
+    assert "PASS service polling" in text
+    assert code == 0
+    assert lines[-1] == "secrets check: PASS"
+
+
+def test_log_window_parses_local_timestamps(tmp_db, tmp_path, monkeypatch):
+    paths = seed_happy(tmp_db, tmp_path)
+    previous = os.environ.get("TZ")
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        # 14:00 EST on Jan 2 is 19:00 UTC, 23h before NOW. Parsed as UTC it is 28h old.
+        paths["log"].write_text(
+            "2026-01-02 14:00:00 ERROR    mqtt: local-window-hit\n",
+            encoding="utf-8",
+        )
+        lines, code = run(tmp_db, paths)
+        text = report_text(lines)
+        assert code == 1
+        assert "WARN recent log errors" in text
+        assert "local-window-hit" in text
+    finally:
+        if previous is None:
+            monkeypatch.delenv("TZ", raising=False)
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = previous
+        time.tzset()

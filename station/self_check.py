@@ -30,19 +30,32 @@ DEFAULT_DB = _BASE_DIR / "print_dataset.db"
 DEFAULT_LOG = _BASE_DIR / "makerlab.log"
 DEFAULT_CONFIG = _BASE_DIR / "config.json"
 DEFAULT_INBOX = Path(r"C:\BambuSubmissions")
-EXPECTED_POLL_S = 300
+HEARTBEAT_WINDOW_S = 600
 LOG_WINDOW = timedelta(hours=24)
 MAX_LOG_SUMMARIES = 5
 WRITE_TEST_JOB_ID = "self-check-write-test"
 WRITE_TEST_REASON = "warping"
 
-_NETID_RE = re.compile(r"\b[a-z]{2,3}\d{2,4}\b", re.IGNORECASE)
+_NETID_RE = re.compile(
+    r"(?<![A-Za-z0-9_/\\])[a-z]{2,3}\d{2,4}(?![A-Za-z0-9_/\\])",
+    re.IGNORECASE,
+)
 _EMAIL_RE = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
 _IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 _NETID_FILE_RE = re.compile(
-    r"\b[a-z]{2,3}\d{2,4}[_-][^\s\\/]+",
+    r"(?<![A-Za-z0-9])[a-z]{2,3}\d{2,4}[_-][^\s\\/]+",
     re.IGNORECASE,
 )
+_ACCESS_CODE_RE = re.compile(r"(access_code\s*[=:]\s*)(\S+)", re.IGNORECASE)
+_ACCESS_CODE_LEAK_RE = re.compile(r"access_code\s*[=:]\s*(?!\*\*\*)\S+", re.IGNORECASE)
+_WEBHOOK_RE = re.compile(r"webhook_secret(?:\s*[:=]\s*|\s+)?\S*", re.IGNORECASE)
+_WEBHOOK_LEAK_RE = re.compile(r"webhook_secret(?!\*\*\*)\S+", re.IGNORECASE)
+_BLOB_RE = re.compile(r"vercel_blob_rw_[A-Za-z0-9_-]+")
+_SERIAL_JSON_RE = re.compile(r'("serial"\s*:\s*")([^"]+)(")')
+_SERIAL_JSON_LEAK_RE = re.compile(r'"serial"\s*:\s*"(?![^"]{0,4}")[^"]{5,}"')
+_SERIAL_BARE_RE = re.compile(r"\b0[0-9A-Z]{14}\b")
+_URL_TOKEN_RE = re.compile(r"([?&]t=)([^&\s]+)")
+_URL_TOKEN_LEAK_RE = re.compile(r"[?&]t=(?!\*\*\*)[^&\s]+")
 _LOG_TS_RE = re.compile(
     r"^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:,\d+)?)"
 )
@@ -94,14 +107,18 @@ def connect_readonly(path: Path) -> sqlite3.Connection:
     return conn
 
 
-def load_config(path: Path) -> dict[str, object]:
+def load_config(path: Path) -> tuple[Optional[dict[str, object]], Optional[str]]:
     if not path.exists():
-        return {}
+        return None, f"not found at {path}"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return data if isinstance(data, dict) else {}
+    except OSError:
+        return None, f"could not read {path}"
+    except json.JSONDecodeError:
+        return None, f"invalid JSON at {path}"
+    if not isinstance(data, dict):
+        return None, f"invalid JSON at {path}"
+    return data, None
 
 
 def _tables(conn: sqlite3.Connection) -> set[str]:
@@ -190,6 +207,22 @@ def collect_redaction_values(
     return unique, unique_serials
 
 
+def redact_patterns(text: str) -> str:
+    text = _BLOB_RE.sub("***", text)
+    text = _ACCESS_CODE_RE.sub(r"\1***", text)
+    text = _WEBHOOK_RE.sub("webhook_secret***", text)
+    text = _URL_TOKEN_RE.sub(r"\1***", text)
+
+    def _serial_json(match: re.Match[str]) -> str:
+        return match.group(1) + last4(match.group(2)) + match.group(3)
+
+    def _serial_bare(match: re.Match[str]) -> str:
+        return last4(match.group(0))
+
+    text = _SERIAL_JSON_RE.sub(_serial_json, text)
+    return _SERIAL_BARE_RE.sub(_serial_bare, text)
+
+
 def redact_line(line: str, secrets: Sequence[str], serials: Sequence[str] = ()) -> str:
     text = line
     held: list[str] = []
@@ -201,11 +234,12 @@ def redact_line(line: str, secrets: Sequence[str], serials: Sequence[str] = ()) 
     for serial in serials:
         if serial and serial in text:
             text = text.replace(serial, last4(serial))
+    text = redact_patterns(text)
     text = re.sub(r"last4=([A-Za-z0-9]{1,4})", hold, text)
+    text = _EMAIL_RE.sub("***@***", text)
     for secret in secrets:
         if secret and secret in text:
             text = text.replace(secret, "***")
-    text = _EMAIL_RE.sub("***", text)
     text = _IPV4_RE.sub("***", text)
     text = _NETID_FILE_RE.sub("***", text)
     text = _NETID_RE.sub("***", text)
@@ -330,8 +364,10 @@ def check_cancel_reason(
             return "PASS", f"{int(stored)} job(s) have a cancel_reason stored"
         return "WARN", "no job has a cancel_reason stored yet"
     before = conn.execute("SELECT COUNT(*) FROM print_jobs").fetchone()[0]
-    write_conn = sqlite3.connect(db_path, timeout=5.0)
+    write_conn: Optional[sqlite3.Connection] = None
+    read_back = None
     try:
+        write_conn = sqlite3.connect(db_path, timeout=5.0)
         write_conn.isolation_level = None
         write_conn.execute("BEGIN")
         write_conn.execute(
@@ -355,22 +391,27 @@ def check_cancel_reason(
         ).fetchone()
         write_conn.execute("ROLLBACK")
     except sqlite3.Error as exc:
-        try:
-            write_conn.execute("ROLLBACK")
-        except sqlite3.Error:
-            pass
-        return "FAIL", f"write-test failed: {exc}"
+        if write_conn is not None:
+            try:
+                write_conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+        return "FAIL", f"write-test failed: {type(exc).__name__}"
     finally:
-        write_conn.close()
-    verify = connect_readonly(db_path)
+        if write_conn is not None:
+            write_conn.close()
     try:
-        leftover = verify.execute(
-            "SELECT COUNT(*) FROM print_jobs WHERE job_id = ?",
-            (WRITE_TEST_JOB_ID,),
-        ).fetchone()[0]
-        after = verify.execute("SELECT COUNT(*) FROM print_jobs").fetchone()[0]
-    finally:
-        verify.close()
+        verify = connect_readonly(db_path)
+        try:
+            leftover = verify.execute(
+                "SELECT COUNT(*) FROM print_jobs WHERE job_id = ?",
+                (WRITE_TEST_JOB_ID,),
+            ).fetchone()[0]
+            after = verify.execute("SELECT COUNT(*) FROM print_jobs").fetchone()[0]
+        finally:
+            verify.close()
+    except sqlite3.Error as exc:
+        return "FAIL", f"write-test failed: {type(exc).__name__}"
     if leftover or after != before:
         return "FAIL", "write-test left a trace in the database"
     if not read_back or read_back[0] != WRITE_TEST_REASON:
@@ -400,23 +441,14 @@ def check_polling(
     config: Mapping[str, object],
     now: datetime,
 ) -> tuple[str, str]:
-    poll = _poll_interval_s(config)
     tables = _tables(conn)
     if "station_runtime" not in tables:
         return "FAIL", "station_runtime table is missing"
     runtime = conn.execute("SELECT last_seen_at FROM station_runtime WHERE id = 1").fetchone()
     last_seen = _aware(parse_ts(runtime["last_seen_at"])) if runtime is not None else None
-    window = 2 * (poll if poll and poll > 0 else EXPECTED_POLL_S)
+    window = HEARTBEAT_WINDOW_S
     parts: list[str] = []
     status = "PASS"
-    if poll is None:
-        status = "FAIL"
-        parts.append("poll_interval_s is missing")
-    elif poll != EXPECTED_POLL_S:
-        status = "FAIL"
-        parts.append(f"poll_interval_s is {int(poll)}, expected {EXPECTED_POLL_S}")
-    else:
-        parts.append(f"poll_interval_s is {EXPECTED_POLL_S}")
     if last_seen is None:
         status = "FAIL"
         parts.append("heartbeat last_seen_at is missing")
@@ -476,7 +508,9 @@ def _parse_log_ts(line: str) -> Optional[datetime]:
         parsed = datetime.fromisoformat(raw)
     except ValueError:
         return None
-    return _aware(parsed)
+    if parsed.tzinfo is None:
+        parsed = parsed.astimezone()
+    return parsed.astimezone(timezone.utc)
 
 
 def check_log_errors(log_path: Path, now: datetime) -> tuple[str, str]:
@@ -577,7 +611,18 @@ def secrets_leaked(report: str, secrets: Sequence[str]) -> list[str]:
     for secret in secrets:
         if secret and secret in scanned:
             leaked.append(secret)
-    if _EMAIL_RE.search(scanned) or _IPV4_RE.search(scanned) or _NETID_RE.search(scanned):
+    if (
+        _EMAIL_RE.search(scanned)
+        or _IPV4_RE.search(scanned)
+        or _NETID_RE.search(scanned)
+        or _NETID_FILE_RE.search(scanned)
+        or _BLOB_RE.search(scanned)
+        or _ACCESS_CODE_LEAK_RE.search(scanned)
+        or _WEBHOOK_LEAK_RE.search(scanned)
+        or _SERIAL_JSON_LEAK_RE.search(scanned)
+        or _SERIAL_BARE_RE.search(scanned)
+        or _URL_TOKEN_LEAK_RE.search(scanned)
+    ):
         leaked.append("pattern")
     return leaked
 
@@ -592,7 +637,9 @@ def run_checks(
     now: Optional[datetime] = None,
 ) -> tuple[list[str], int]:
     stamp = _now(now)
-    config = load_config(config_path)
+    loaded, config_error = load_config(config_path)
+    config: dict[str, object] = loaded or {}
+    config_ok = loaded is not None
     web = config.get("web") if isinstance(config.get("web"), dict) else {}
     resolved_inbox = inbox_dir
     if resolved_inbox is None:
@@ -602,6 +649,15 @@ def run_checks(
     lines: list[str] = []
     conn: Optional[sqlite3.Connection] = None
     db_ok = db_path.is_file()
+    if not config_ok:
+        lines.append(_line("FAIL", "config", config_error or f"not found at {config_path}"))
+    else:
+        lines.append(_line("PASS", "config", f"opened {config_path}"))
+        poll = _poll_interval_s(config)
+        if poll is None:
+            lines.append(_line("INFO", "poll_interval_s", "unset"))
+        else:
+            lines.append(_line("INFO", "poll_interval_s", str(int(poll))))
     if not db_ok:
         missing = f"database not found at {db_path}"
         lines.append(_line("FAIL", "database", f"not found at {db_path}"))
@@ -614,7 +670,7 @@ def run_checks(
             conn = connect_readonly(db_path)
         except sqlite3.Error as exc:
             db_ok = False
-            lines.append(_line("FAIL", "database", f"could not open {db_path}: {exc}"))
+            lines.append(_line("FAIL", "database", f"could not open {db_path}: {type(exc).__name__}"))
 
     secrets, serials = collect_redaction_values(config, conn)
 
@@ -630,10 +686,15 @@ def run_checks(
             status, reason = check_polling(conn, config, stamp)
             lines.append(_line(status, "service polling", reason))
         except sqlite3.Error as exc:
-            lines.append(_line("FAIL", "database checks", f"query failed on {db_path}: {exc}"))
+            lines.append(
+                _line("FAIL", "database checks", f"query failed on {db_path}: {type(exc).__name__}")
+            )
 
-    status, reason = check_log_errors(log_path, stamp)
-    lines.append(_line(status, "recent log errors", reason))
+    if not config_ok:
+        lines.append(_line("FAIL", "recent log errors", "skipped because config is missing or invalid"))
+    else:
+        status, reason = check_log_errors(log_path, stamp)
+        lines.append(_line(status, "recent log errors", reason))
 
     if conn is not None:
         try:
@@ -641,7 +702,11 @@ def run_checks(
             lines.append(_line(status, "audit and unresolved", reason))
         except sqlite3.Error as exc:
             lines.append(
-                _line("FAIL", "audit and unresolved", f"query failed on {db_path}: {exc}")
+                _line(
+                    "FAIL",
+                    "audit and unresolved",
+                    f"query failed on {db_path}: {type(exc).__name__}",
+                )
             )
         conn.close()
         conn = None
@@ -652,7 +717,7 @@ def run_checks(
 
     redacted = [redact_line(line, secrets, serials) for line in lines]
     leaked = secrets_leaked("\n".join(redacted), list(secrets) + list(serials))
-    if leaked:
+    if leaked or not config_ok:
         redacted.append("secrets check: FAIL")
     else:
         redacted.append("secrets check: PASS")
@@ -689,8 +754,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             write_test=bool(args.write_test),
         )
     except Exception as exc:  # noqa: BLE001 — the command must not crash
-        path = Path(args.db) if not Path(args.db).is_file() else Path(args.log)
-        print(f"FAIL self-check: {exc} (looked for {path})")
+        db_path = Path(args.db)
+        log_path = Path(args.log)
+        config_path = Path(args.config)
+        loaded, _error = load_config(config_path)
+        conn: Optional[sqlite3.Connection] = None
+        try:
+            if db_path.is_file():
+                conn = connect_readonly(db_path)
+            secrets, serials = collect_redaction_values(loaded or {}, conn)
+        except sqlite3.Error:
+            secrets, serials = collect_redaction_values(loaded or {}, None)
+        finally:
+            if conn is not None:
+                conn.close()
+        looked = db_path if isinstance(exc, sqlite3.Error) or not db_path.is_file() else log_path
+        detail = redact_line(f"{type(exc).__name__}: {exc}", secrets, serials)
+        print(f"FAIL self-check: {detail} (looked for {looked})")
         print("secrets check: FAIL")
         return 1
     print(format_report(lines))
