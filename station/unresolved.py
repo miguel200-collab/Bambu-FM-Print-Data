@@ -166,23 +166,33 @@ def classify_unresolved(
     last_error = _text(link.get("last_error") if link is not None else None)
     last_disconnect = None
     last_connect = None
+    last_message_for_disconnect = None
     link_connected = None
     if link is not None:
         last_disconnect = _aware(parse_ts(link.get("last_disconnect_at")))
         last_connect = _aware(parse_ts(link.get("last_connect_at")))
+        last_message_for_disconnect = _aware(parse_ts(link.get("last_message_at")))
         if link.get("connected") is not None:
             link_connected = bool(link.get("connected"))
     disconnected_after_connect = (
         link_connected is False
-        and last_disconnect is not None
-        and (last_connect is None or last_disconnect >= last_connect)
+        and (last_connect is None or last_disconnect is None or last_disconnect >= last_connect)
     )
-    if last_error or disconnected_after_connect:
+    disconnect_started = last_disconnect or last_message_for_disconnect
+    disconnect_long_enough = (
+        disconnected_after_connect
+        and disconnect_started is not None
+        and (now - disconnect_started).total_seconds() > mqtt_gap_s
+    )
+    if disconnect_long_enough:
         detail = "printer MQTT disconnected"
         if last_error:
             detail = f"{detail}: {last_error}"
         return REASON_PRINTER_UNREACHABLE, detail
-    checked.append("printer MQTT was not recorded as disconnected")
+    if disconnected_after_connect or last_error:
+        checked.append("printer MQTT disconnect has not lasted longer than the gap window")
+    else:
+        checked.append("printer MQTT was not recorded as disconnected")
 
     last_message = None
     if link is not None:
@@ -210,6 +220,31 @@ def _gap_pairs() -> list[tuple[datetime, datetime]]:
     return pairs
 
 
+def _first_started_at() -> Optional[datetime]:
+    row = db.get_station_runtime()
+    if row is None:
+        return None
+    raw = None
+    if "first_started_at" in row.keys() and row["first_started_at"]:
+        raw = row["first_started_at"]
+    elif row["started_at"]:
+        raw = row["started_at"]
+    return _aware(parse_ts(raw if isinstance(raw, str) else None))
+
+
+def _recent_disconnect(
+    link: Optional[Mapping[str, Any]],
+    now: datetime,
+    mqtt_gap_s: float,
+) -> bool:
+    if link is None:
+        return False
+    last_disconnect = _aware(parse_ts(link.get("last_disconnect_at")))
+    if last_disconnect is None:
+        return False
+    return (now - last_disconnect).total_seconds() <= mqtt_gap_s
+
+
 def sweep_unresolved_jobs(
     *,
     now: Optional[datetime] = None,
@@ -221,6 +256,7 @@ def sweep_unresolved_jobs(
     now = _aware(now) or datetime.now(timezone.utc)
     live_by_serial = live_by_serial or {}
     gaps = _gap_pairs()
+    first_started = _first_started_at()
     marked = 0
     stamp = now.isoformat()
     for job in db.list_open_jobs():
@@ -230,7 +266,7 @@ def sweep_unresolved_jobs(
         link_row = db.get_printer_link(serial)
         link = dict(link_row) if link_row is not None else None
         if job_is_actively_printing(job_map, live, link, now, mqtt_gap_s):
-            if job_map.get("unresolved_reason"):
+            if job_map.get("unresolved_reason") and not _recent_disconnect(link, now, mqtt_gap_s):
                 db.clear_job_unresolved(str(job_map["job_id"]))
             continue
         if job_map.get("unresolved_reason"):
@@ -249,6 +285,9 @@ def sweep_unresolved_jobs(
             live=live,
             mqtt_gap_s=mqtt_gap_s,
         )
+        if first_started is not None and start is not None and start < first_started:
+            if not detail.startswith("backfill:"):
+                detail = f"backfill:{detail}"
         if db.mark_job_unresolved(str(job_map["job_id"]), reason, detail, stamp):
             marked += 1
     return marked

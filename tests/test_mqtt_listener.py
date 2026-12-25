@@ -306,6 +306,29 @@ def test_non_numeric_print_error_is_ignored(mon):
     assert jobs()[0]["print_error"] is None
 
 
+def test_record_printer_link_is_throttled_to_about_30s(mon, monkeypatch):
+    clock = {"now": 1000.0}
+    monkeypatch.setattr("mqtt_listener.time.monotonic", lambda: clock["now"])
+    writes = []
+    real = db.record_printer_link
+
+    def wrapped(*args, **kwargs):
+        writes.append(clock["now"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(db, "record_printer_link", wrapped)
+    feed(mon, gcode_state="IDLE")
+    feed(mon, gcode_state="IDLE")
+    feed(mon, gcode_state="IDLE")
+    assert len(writes) == 1
+    clock["now"] = 1029.0
+    feed(mon, gcode_state="IDLE")
+    assert len(writes) == 1
+    clock["now"] = 1030.0
+    feed(mon, gcode_state="IDLE")
+    assert len(writes) == 2
+
+
 def test_monitor_construction_does_not_touch_the_network(tmp_db):
     m = PrinterMonitor(hostname="203.0.113.1", serial="S", access_code="x", name="n", event_queue=queue.Queue())
     assert m.is_connected() is False and m.serial == "S" and m.hostname == "203.0.113.1" and m.name == "n"

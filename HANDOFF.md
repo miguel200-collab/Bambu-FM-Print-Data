@@ -1,5 +1,17 @@
 # Handoff
 
+Station self-check for the Jan 3 test print. Miguel runs `python -m station.self_check` on the Windows station laptop and pastes the PASS/WARN/FAIL report into chat. Branch from `main` at `96a7aaa`. Do not merge from this note, and do not deploy or publish. Vercel is deployed manually on Jan 3.
+
+## Self-check
+
+`python -m station.self_check` is read-only. It checks the latest research archive hash, job-end actuals, stored cancel reasons, heartbeat and printer_link freshness, recent `makerlab.log` errors, audit/unresolved counts, and a secrets redaction pass. `--write-test` writes a cancel reason inside a transaction that rolls back. See `docs/decisions/station-self-check.md`.
+
+This version also waits until an MQTT disconnect lasts longer than `mqtt_gap_s` before marking `printer_unreachable`, prefixes historical unresolved details with `backfill:`, keeps the first `unresolved_at`, and throttles `printer_link` writes to about once every 30 seconds per printer.
+
+Restart MakerLabStation after pull so `init_db` can add `station_runtime.first_started_at`. Do not delete `print_dataset.db`. Do not remake the NSSM service.
+
+## Earlier handoff notes
+
 Unresolved-job reasons for spring failure research. A job that never reaches FINISH, FAILED, or CANCELED gets a detectable reason. Branch from `main` at `3d2a747`. Do not merge from this note, and do not deploy or publish. Vercel is deployed manually on Jan 3.
 
 ## Unresolved jobs

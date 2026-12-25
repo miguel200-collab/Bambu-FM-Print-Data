@@ -86,6 +86,14 @@ def test_event_loop_heartbeat_fires_on_schedule_and_survives_errors():
     assert len(beats) == 3
 
 
+def test_heartbeat_sweep_call_is_required(monkeypatch):
+    """Fails if the heartbeat drops the unresolved sweep (mutant U12)."""
+    called = []
+    monkeypatch.setattr(main, "_run_unresolved_sweep", lambda *a, **k: called.append(1))
+    main._make_heartbeat([])()
+    assert called == [1]
+
+
 def test_make_heartbeat_reports_connected_printers(caplog):
     class M:
         def __init__(self, ok):
