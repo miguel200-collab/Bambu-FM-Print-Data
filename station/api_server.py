@@ -405,7 +405,6 @@ def create_app(
                 "filename": public_job_display_name(job.get("filename") or job.get("subtask_name")),
                 "printer_name": names.get(job["printer_serial"], job["printer_serial"]),
                 "start_time": job["start_time"],
-                "end_time": job["end_time"],
                 "photos": [],
             })
         return rows

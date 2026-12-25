@@ -65,12 +65,12 @@ describe("GET /api/audit-queue", () => {
         filename: "benchy",
         printer_name: "The Allee",
         start_time: "2026-10-01T10:00:00+00:00",
-        end_time: "2026-10-01T11:00:00+00:00",
         photos: [],
       },
     ]);
     expect(JSON.stringify(body)).not.toContain("warping");
     expect(JSON.stringify(body)).not.toContain("CANCELED");
+    expect(JSON.stringify(body)).not.toContain("end_time");
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe("https://station.example/api/audit-queue");
     expect(init.headers["x-station-key"]).toBe("shh");

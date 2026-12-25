@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -33,7 +33,11 @@ export function CancelReasonPicker({
   const noteReady = note.trim().length > 0 && note.trim().length <= CANCEL_REASON_NOTE_MAX;
   const buttons = useRef<Array<HTMLButtonElement | null>>([]);
   const selectedIndex = CANCEL_REASONS.findIndex((reason) => reason.code === selected);
-  const tabStop = selectedIndex >= 0 ? selectedIndex : 0;
+  const [focusIndex, setFocusIndex] = useState(selectedIndex >= 0 ? selectedIndex : 0);
+
+  useEffect(() => {
+    if (selectedIndex >= 0) setFocusIndex(selectedIndex);
+  }, [selectedIndex]);
 
   function move(from: number, key: string) {
     const last = CANCEL_REASONS.length - 1;
@@ -43,9 +47,8 @@ export function CancelReasonPicker({
     else if (key === "Home") next = 0;
     else if (key === "End") next = last;
     else return false;
-    const reason = CANCEL_REASONS[next];
+    setFocusIndex(next);
     buttons.current[next]?.focus();
-    onPick(reason.code);
     return true;
   }
 
@@ -66,10 +69,17 @@ export function CancelReasonPicker({
             disabled={disabled}
             role="radio"
             aria-checked={selected === reason.code}
-            tabIndex={index === tabStop ? 0 : -1}
+            tabIndex={index === focusIndex ? 0 : -1}
             onClick={() => onPick(reason.code)}
             onKeyDown={(event) => {
-              if (move(index, event.key)) event.preventDefault();
+              if (move(index, event.key)) {
+                event.preventDefault();
+                return;
+              }
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                onPick(reason.code);
+              }
             }}
           >
             {reason.label}

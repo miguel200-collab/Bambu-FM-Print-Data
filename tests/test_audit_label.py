@@ -37,6 +37,7 @@ HIDDEN_FIELDS = (
     "audit_label",
     "audit_cancel_reason",
     "audit_cancel_reason_text",
+    "end_time",
 )
 
 
@@ -149,17 +150,18 @@ def test_blind_queue_omits_hidden_fields(tmp_db):
     body = response.json()
     assert len(body["jobs"]) == 1
     row = body["jobs"][0]
-    assert set(row) <= {"job_id", "filename", "printer_name", "start_time", "end_time", "photos"}
+    assert set(row) <= {"job_id", "filename", "printer_name", "start_time", "photos"}
     assert row["job_id"] == "job-1"
     assert row["filename"]
     assert "printer_name" in row
     assert row["start_time"]
-    assert row["end_time"]
+    assert "end_time" not in row
     assert row["photos"] == []
     raw = response.text
     for field in HIDDEN_FIELDS:
         assert field not in row
         assert f'"{field}"' not in raw
+    assert '"end_time"' not in raw
     assert "warping" not in raw
     assert "CANCELED" not in raw
     assert "ab123" not in raw
@@ -367,7 +369,7 @@ def test_audit_migration_on_base_schema_is_rerunnable(tmp_path, monkeypatch):
     } <= audit_cols
     assert job["user_label"] == 1
     assert job["cancel_reason"] == "warping"
-    assert job["audit_selected"] is None
+    assert job["audit_selected"] == 0
     assert n_jobs == 1
     db.init_db()
     conn = sqlite3.connect(path)
@@ -376,5 +378,177 @@ def test_audit_migration_on_base_schema_is_rerunnable(tmp_path, monkeypatch):
         assert conn.execute(
             "SELECT cancel_reason FROM print_jobs WHERE job_id = 'job-old'"
         ).fetchone()[0] == "warping"
+        assert conn.execute(
+            "SELECT audit_selected FROM print_jobs WHERE job_id = 'job-old'"
+        ).fetchone()[0] == 0
     finally:
         conn.close()
+
+
+def test_first_startup_does_not_select_preexisting_finished_jobs(tmp_path, monkeypatch):
+    path = tmp_path / "base-schema.db"
+    _base_branch_schema(path)
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "INSERT INTO print_jobs (job_id, printer_serial, printer_ip, subtask_name, start_time,"
+        " end_time, final_state, filament_type)"
+        " VALUES ('job-old-2', 'SER1', '10.0.0.1', 'ab123_benchy',"
+        " '2026-10-01T12:00:00+00:00', '2026-10-01T13:00:00+00:00', 'FINISH', 'PLA')"
+    )
+    conn.execute(
+        "INSERT INTO print_jobs (job_id, printer_serial, printer_ip, subtask_name, start_time,"
+        " end_time, final_state, filament_type)"
+        " VALUES ('job-running', 'SER1', '10.0.0.1', 'ab123_running',"
+        " '2026-10-02T10:00:00+00:00', NULL, NULL, 'PLA')"
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(db, "DB_PATH", path)
+    db.init_db()
+    db.set_audit_rate(1.0)
+    db.set_audit_rng(random.Random(0))
+    db.select_pending_audits(now=NOW)
+    assert db.get_job("job-old")["audit_selected"] == 0
+    assert db.get_job("job-old-2")["audit_selected"] == 0
+    assert db.get_job("job-running")["audit_selected"] is None
+
+    db.update_job_end(
+        job_id="job-running",
+        end_time=iso(NOW),
+        final_state="FINISH",
+    )
+    assert db.maybe_select_for_audit("job-running", now=NOW) is True
+    assert db.get_job("job-running")["audit_selected"] == 1
+
+    make_job("job-after", "ab123_after", end=iso(NOW))
+    assert db.get_job("job-after")["audit_selected"] is None
+    db.select_pending_audits(now=NOW)
+    assert db.get_job("job-after")["audit_selected"] == 1
+
+    conn = sqlite3.connect(path)
+    conn.execute("UPDATE print_jobs SET audit_selected = 1 WHERE job_id = 'job-old'")
+    conn.commit()
+    conn.close()
+    db.init_db()
+    assert db.get_job("job-old")["audit_selected"] == 1
+    assert db.get_job("job-old-2")["audit_selected"] == 0
+
+
+def test_calibration_jobs_are_not_rolled(tmp_db):
+    make_job("job-cal", "auto_cali_for_user.gcode")
+    db.set_audit_rate(1.0)
+    db.set_audit_rng(random.Random(0))
+    assert db.maybe_select_for_audit("job-cal", now=NOW) is False
+    row = db.get_job("job-cal")
+    assert row["audit_selected"] == 0
+    assert row["audit_selected_at"] == iso(NOW)
+    db.select_pending_audits(now=NOW)
+    assert db.get_job("job-cal")["audit_selected"] == 0
+
+
+def test_job_end_rolls_the_audit_pick(tmp_db):
+    import queue
+
+    from mqtt_listener import PrinterMonitor
+
+    db.set_audit_rate(1.0)
+    db.set_audit_rng(random.Random(0))
+    monitor = PrinterMonitor(
+        hostname="10.0.0.9",
+        serial="SER1",
+        access_code="12345678",
+        name="The Allee",
+        event_queue=queue.Queue(),
+    )
+
+    class Msg:
+        def __init__(self, payload):
+            import json
+            self.payload = json.dumps(payload).encode()
+
+    def feed(**print_fields):
+        monitor._on_message(None, None, Msg({"print": print_fields}))
+
+    feed(gcode_state="IDLE")
+    feed(gcode_state="RUNNING", subtask_name="ab123_benchy")
+    feed(gcode_state="FINISH")
+    rows = []
+    conn = sqlite3.connect(db.DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute("SELECT * FROM print_jobs").fetchall()
+    finally:
+        conn.close()
+    assert len(rows) == 1
+    assert rows[0]["final_state"] == "FINISH"
+    assert rows[0]["audit_selected"] == 1
+    assert rows[0]["audit_selected_at"]
+
+
+def test_startup_catch_up_rolls_a_job_that_finished_after_install(tmp_db):
+    make_job("job-down", "ab123_benchy")
+    assert db.get_job("job-down")["audit_selected"] is None
+    db.set_audit_rate(1.0)
+    db.set_audit_rng(random.Random(0))
+    db.select_pending_audits(now=NOW)
+    row = db.get_job("job-down")
+    assert row["audit_selected"] == 1
+    assert row["audit_selected_at"] == iso(NOW)
+
+
+def test_queue_excludes_unselected_jobs(tmp_db):
+    seed_owned_job("job-picked", subtask="ab123_benchy")
+    db.create_upload(
+        "u2", "incoming/u2", "ab123", "bracket.gcode.3mf",
+        "ab123_bracket.gcode.3mf", "any", iso(T0),
+    )
+    db.mark_uploaded("u2", None, iso(T0), status="done")
+    make_job(
+        "job-skipped", "ab123_bracket",
+        start=iso(T0 + timedelta(hours=1)),
+        end=iso(T0 + timedelta(hours=2)),
+        state="CANCELED",
+    )
+    force_select("job-picked")
+    db.set_audit_rate(0.0)
+    db.set_audit_rng(random.Random(0))
+    assert db.maybe_select_for_audit("job-skipped", now=NOW) is False
+    client = make_client()
+    body = client.get("/api/audit-queue", headers=KEY).json()
+    ids = [row["job_id"] for row in body["jobs"]]
+    assert ids == ["job-picked"]
+
+
+def test_db_write_refuses_an_unselected_job(tmp_db):
+    seed_owned_job()
+    db.set_audit_rate(0.0)
+    db.set_audit_rng(random.Random(0))
+    assert db.maybe_select_for_audit("job-1", now=NOW) is False
+    assert db.write_audit_label(
+        "job-1", 1, iso(NOW), "audit-1", cancel_reason="warping",
+    ) is False
+    assert db.get_audit_label("job-1") is None
+    assert db.get_job("job-1")["user_label"] == 1
+
+
+def test_queue_excludes_jobs_outside_the_14_day_window(tmp_db):
+    seed_owned_job("job-recent", subtask="ab123_benchy")
+    force_select("job-recent")
+    db.create_upload(
+        "u-old", "incoming/u-old", "ab123", "old.gcode.3mf",
+        "ab123_old.gcode.3mf", "any", iso(NOW - timedelta(days=20)),
+    )
+    db.mark_uploaded("u-old", None, iso(NOW - timedelta(days=20)), status="done")
+    make_job(
+        "job-stale", "ab123_old",
+        start=iso(NOW - timedelta(days=20) + timedelta(hours=1)),
+        end=iso(NOW - timedelta(days=20) + timedelta(hours=2)),
+        state="FINISH",
+    )
+    force_select("job-stale")
+    client = make_client()
+    body = client.get("/api/audit-queue", headers=KEY).json()
+    ids = [row["job_id"] for row in body["jobs"]]
+    assert "job-recent" in ids
+    assert "job-stale" not in ids
+    assert body["window_days"] == 14

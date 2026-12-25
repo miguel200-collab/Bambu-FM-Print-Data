@@ -24,7 +24,7 @@ Signed email links (`/label?t=…`) and the notify route are built and stay off.
 
 ### Second label (audit)
 
-`/audit` is a staff page for a second, independent label. It is not in the public nav. The second labeler enters `AUDIT_LABEL_SECRET`. The queue shows file name, printer, times, and photos if any exist. It does not show the student label or the printer verdict.
+`/audit` is a staff page for a second, independent label. It is not in the public nav. The second labeler enters `AUDIT_LABEL_SECRET`. The queue shows file name, printer, start time, and photos if any exist. It does not show the student label, the printer verdict, or the end time.
 
 ## Station (lab laptop)
 

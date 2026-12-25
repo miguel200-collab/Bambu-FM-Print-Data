@@ -15,7 +15,6 @@ interface AuditJob {
   filename: string | null;
   printer_name: string | null;
   start_time: string | null;
-  end_time: string | null;
   photos: unknown[];
 }
 
@@ -147,8 +146,7 @@ export function AuditLabelQueue() {
                 <div className="print-meta">
                   <div className="print-name mono">{job.filename ?? "print"}</div>
                   <div className="print-sub">
-                    {job.printer_name ?? "printer"} · started {formatTime(job.start_time)} · ended{" "}
-                    {formatTime(job.end_time)}
+                    {job.printer_name ?? "printer"} · started {formatTime(job.start_time)}
                   </div>
                   {job.photos.length > 0 && (
                     <div className="print-sub">Photos are attached to this print.</div>

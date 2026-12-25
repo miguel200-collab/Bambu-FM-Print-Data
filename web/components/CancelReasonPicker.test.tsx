@@ -116,7 +116,7 @@ describe("CancelReasonPicker", () => {
     expect(onSaveOther).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps one tab stop and moves with arrow keys", () => {
+  it("keeps one tab stop and moves focus with arrow keys without selecting", () => {
     const onPick = vi.fn();
     render(
       createElement(CancelReasonPicker, {
@@ -134,9 +134,47 @@ describe("CancelReasonPicker", () => {
     expect(screen.getByRole("radio", { name: "warping" }).getAttribute("tabindex")).toBe("0");
 
     fireEvent.keyDown(screen.getByRole("radio", { name: "warping" }), { key: "ArrowRight" });
-    expect(onPick).toHaveBeenCalledWith("adhesion");
-    fireEvent.keyDown(screen.getByRole("radio", { name: "warping" }), { key: "ArrowLeft" });
-    expect(onPick).toHaveBeenCalledWith("spaghetti_detached");
+    expect(onPick).not.toHaveBeenCalled();
+    expect(screen.getByRole("radio", { name: "adhesion" }).getAttribute("tabindex")).toBe("0");
+    expect(screen.getByRole("radio", { name: "warping" }).getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.keyDown(screen.getByRole("radio", { name: "adhesion" }), { key: "ArrowLeft" });
+    expect(onPick).not.toHaveBeenCalled();
+    expect(screen.getByRole("radio", { name: "warping" }).getAttribute("tabindex")).toBe("0");
+
+    fireEvent.keyDown(screen.getByRole("radio", { name: "warping" }), { key: "Home" });
+    expect(onPick).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole("radio", { name: CANCEL_REASONS[0].label }), { key: "End" });
+    expect(onPick).not.toHaveBeenCalled();
+  });
+
+  it("selects the focused reason on Space or Enter", () => {
+    const onPick = vi.fn();
+    render(
+      createElement(CancelReasonPicker, {
+        groupId: "cancel-reason-job-a",
+        selected: null,
+        note: "",
+        disabled: false,
+        onPick,
+        onNoteChange: () => undefined,
+        onSaveOther: () => undefined,
+      }),
+    );
+    fireEvent.keyDown(screen.getByRole("radio", { name: CANCEL_REASONS[0].label }), {
+      key: "ArrowRight",
+    });
+    expect(onPick).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByRole("radio", { name: CANCEL_REASONS[1].label }), {
+      key: "Enter",
+    });
+    expect(onPick).toHaveBeenCalledWith(CANCEL_REASONS[1].code);
+
+    onPick.mockClear();
+    fireEvent.keyDown(screen.getByRole("radio", { name: CANCEL_REASONS[1].label }), {
+      key: " ",
+    });
+    expect(onPick).toHaveBeenCalledWith(CANCEL_REASONS[1].code);
   });
 
   it("marks the saved reason when the job is labeled again", () => {

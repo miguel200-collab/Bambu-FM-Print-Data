@@ -26,7 +26,6 @@ export const BLIND_AUDIT_FIELDS = [
   "filename",
   "printer_name",
   "start_time",
-  "end_time",
   "photos",
 ] as const;
 
@@ -38,7 +37,6 @@ export function blindAuditJob(row: unknown): Record<string, unknown> | null {
     filename: src.filename ?? null,
     printer_name: src.printer_name ?? null,
     start_time: src.start_time ?? null,
-    end_time: src.end_time ?? null,
     photos: Array.isArray(src.photos) ? src.photos : [],
   };
 }

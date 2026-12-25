@@ -218,6 +218,12 @@ _BACKFILLS: dict[tuple[str, str], str] = {
     # failed delete was never recorded), so treat them as deleted: otherwise a
     # student re-uploading an old filename would be mistaken for a duplicate.
     ("uploads", "blob_deleted"): "UPDATE uploads SET blob_deleted = 1 WHERE upload_status = 'done'",
+    # Jobs that already finished before this column existed were never offered
+    # for audit. Mark them skipped so the first startup does not roll the
+    # historical dataset. Only runs when the column is first added.
+    ("print_jobs", "audit_selected"):
+        "UPDATE print_jobs SET audit_selected = 0 "
+        "WHERE final_state IS NOT NULL AND audit_selected IS NULL",
 }
 
 
@@ -684,7 +690,6 @@ def list_audit_queue(
             "subtask_name": job["subtask_name"],
             "printer_serial": job["printer_serial"],
             "start_time": job["start_time"],
-            "end_time": job["end_time"],
         })
     return out
 

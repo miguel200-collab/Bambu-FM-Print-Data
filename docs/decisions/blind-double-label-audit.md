@@ -34,12 +34,14 @@ These fields leak the student label, a cancel reason, or a machine verdict. The 
 - `audit_cancel_reason`
 - `audit_cancel_reason_text`
 
-The queue returns `job_id`, `filename`, `printer_name`, `start_time`, `end_time`, and `photos`. The station stores no job-end photos today, so `photos` is an empty list.
+The queue returns `job_id`, `filename`, `printer_name`, `start_time`, and `photos`. `end_time` is withheld: elapsed time from start to end hints at the machine verdict. `start_time` stays so the labeler can find the print. The station stores no job-end photos today, so `photos` is an empty list.
 
 ## Other choices
 
 - Selection uses `labels.audit_rate` (default 0.2) and an injectable RNG. The pick is stored in `audit_selected` and `audit_selected_at`. A restart does not re-roll.
-- Startup rolls any finished job whose `audit_selected` is still NULL, so a crash between job end and the pick cannot skip the job.
+- When `audit_selected` is first added, every row that already has a `final_state` is set to `0`. Those historical jobs are not considered. The backfill runs only on that first add and never overwrites a value already set.
+- Startup rolls finished jobs whose `audit_selected` is still NULL. After install, that covers jobs that finish while the station is down, and jobs that finish after this version is installed. It does not roll the historical dataset.
 - Calibration jobs are marked not selected.
+- `/audit` uses one shared `AUDIT_LABEL_SECRET` and a single `AUDIT_LABELER_ID`. There is no per-person labeler identity yet. That is enough for the first release.
 - The second label lives in `audit_labels`. Student `write_label` cannot overwrite it. The audit write cannot overwrite the student label.
 - A failed audit label requires one of the eight machine codes. The PR 17 legacy null-reason path stays on the student endpoint only.
